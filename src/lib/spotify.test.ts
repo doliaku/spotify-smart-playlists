@@ -244,3 +244,42 @@ describe('Spotify provider', () => {
     expect(log).toEqual(['−2 quitados']);
   });
 });
+
+describe('data for genre and top tracks rules', () => {
+  const tracks = [toTrack(raw('a', { artists: [{ id: 'soda', name: 'Soda Stereo' }] }))!, toTrack(raw('b'))!];
+  const rule = (field: 'topTracks' | 'genre', value: string) => ({ id: field + value, field, op: 'is' as const, value });
+
+  it('asks only for what the rules use, once per top tracks period', async () => {
+    const { calls, provider } = fake(() => ({ items: [raw('b')] }));
+    expect(await provider.enrich!(tracks, [{ id: 'r', field: 'artist', op: 'is', value: 'x' }])).toBe(tracks);
+    expect(calls).toHaveLength(0);
+    const enriched = await provider.enrich!(tracks, [rule('topTracks', 'short_term')]);
+    expect(enriched.map((t) => t.topRanges)).toEqual([[], ['short_term']]);
+    await provider.enrich!(tracks, [rule('topTracks', 'short_term')]);
+    expect(calls.map((c) => c.url)).toEqual(['/me/top/tracks?time_range=short_term&limit=50']);
+  });
+
+  it('adds the genres of every artist', async () => {
+    const lookup = vi.fn(async () => new Map([['soda', ['rock argentino']]]));
+    const provider = createSpotifyProvider(async () => 'token', fetch, () => {}, lookup);
+    const enriched = await provider.enrich!(tracks, [rule('genre', 'rock argentino')]);
+    expect(lookup).toHaveBeenCalledWith(new Map([['soda', 'Soda Stereo']]));
+    expect(enriched.map((t) => t.genres)).toEqual([['rock argentino'], []]);
+  });
+
+  it('asks to reconnect when the session lacks the top tracks permission', async () => {
+    const { provider } = fake(() => new Response('{"error":{"message":"Insufficient client scope"}}', { status: 403 }));
+    await expect(provider.enrich!(tracks, [rule('topTracks', 'long_term')])).rejects.toThrow('vuelve a conectar Spotify');
+  });
+
+  it('writes nothing when the genres cannot be looked up', async () => {
+    const { calls, provider } = fake((url) =>
+      url.startsWith('/me/tracks') ? { total: 0, items: [], next: null } : { items: [], next: null });
+    provider.enrich = async () => { throw new SpotifyError('api_error', 'MusicBrainz no responde'); };
+    const list: SmartPlaylist = { id: 's', name: 'S', sourceId: LIKED_ID, match: 'all', sort: 'source', limit: null, rules: [rule('genre', 'rock')] };
+    const patch = vi.fn();
+    await syncAll(provider, [list], { patch, log: () => {} });
+    expect(patch).toHaveBeenCalledWith('s', { error: 'MusicBrainz no responde' });
+    expect(calls.every((c) => c.method === 'GET')).toBe(true);
+  });
+});

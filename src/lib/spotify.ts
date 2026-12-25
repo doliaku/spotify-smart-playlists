@@ -1,8 +1,11 @@
 import { clearTokens } from './auth';
 import { expiredSession, rateLimited, retryAfterSeconds, SpotifyError, spotifyNetworkError } from './errors';
-import { LIKED_ID, type MusicProvider, type PlaylistInfo, type Track } from './types';
+import { createGenreLookup } from './genres';
+import { ruleNeeds } from './rules';
+import { LIKED_ID, type MusicProvider, type PlaylistInfo, type TopRange, type Track } from './types';
 
 const API = 'https://api.spotify.com/v1';
+const TOP_TTL_MS = 10 * 60_000;
 const DESCRIPTION = 'Playlist inteligente. Se actualiza sola: los cambios hechos a mano se sobrescriben.';
 
 export { SpotifyError } from './errors';
@@ -17,6 +20,7 @@ export function toTrack(raw: any): Track | null {
     uri: raw.linked_from?.uri ?? raw.uri,
     title: raw.name,
     artists: (raw.artists ?? []).map((a: any) => a.name),
+    artistIds: (raw.artists ?? []).map((a: any) => a.id ?? ''),
     album: raw.album?.name ?? '',
     year: year > 0 ? year : null,
     durationMs: raw.duration_ms,
@@ -41,12 +45,14 @@ export function createSpotifyProvider(
   invalidateSession: (rejectedToken: string) => void = () => {
     if (typeof localStorage !== 'undefined') clearTokens();
   },
+  lookupGenres = createGenreLookup(fetcher),
 ): MusicProvider & { getUser(): Promise<{ id: string; name: string }> } {
   // Keeps idle polling cheap: tracks are only downloaded again when the version key changes.
   const cache = new Map<string, { version: string; tracks: Track[] }>();
   const snapshots = new Map<string, string>();
   const others = new Map<string, number>();
   let blockedUntil = 0;
+  const tops = new Map<TopRange, { at: number; uris: Set<string> }>();
 
   function checkCooldown() {
     if (Date.now() < blockedUntil) {
@@ -136,7 +142,44 @@ export function createSpotifyProvider(
       return track ? [{ ...track, addedAt: entry.added_at ?? null }] : [];
     });
 
+  async function topTracks(range: TopRange) {
+    const cached = tops.get(range);
+    if (cached && Date.now() - cached.at < TOP_TTL_MS) return cached.uris;
+    const page = await call(`/me/top/tracks?time_range=${range}&limit=50`).catch((error: unknown) => {
+      if (!(error instanceof SpotifyError) || error.status !== 403) throw error;
+      throw new SpotifyError(
+        'api_error',
+        'Falta el permiso para leer tus temas más escuchados (user-top-read). Toca “Desconectar” y vuelve a conectar Spotify para concederlo.',
+        undefined,
+        403,
+      );
+    });
+    const uris = new Set<string>(page.items.flatMap((item: any) => toTrack(item)?.uri ?? []));
+    tops.set(range, { at: Date.now(), uris });
+    return uris;
+  }
+
+  async function withGenres(tracks: Track[]) {
+    const artists = new Map<string, string>();
+    for (const track of tracks) {
+      track.artistIds?.forEach((id, i) => id && artists.set(id, track.artists[i]));
+    }
+    const genres = await lookupGenres(artists);
+    return tracks.map((t) => ({ ...t, genres: [...new Set(t.artistIds?.flatMap((id) => genres.get(id) ?? []))] }));
+  }
+
   return {
+    async enrich(tracks, rules) {
+      const { genre, ranges } = ruleNeeds(rules);
+      let result = tracks;
+      if (ranges.length) {
+        const top: [TopRange, Set<string>][] = [];
+        for (const range of ranges) top.push([range, await topTracks(range)]);
+        result = result.map((t) => ({ ...t, topRanges: top.filter(([, uris]) => uris.has(t.uri)).map(([range]) => range) }));
+      }
+      return genre ? withGenres(result) : result;
+    },
+
     async getUser() {
       const me = await call('/me');
       return { id: me.id, name: me.display_name ?? me.id };

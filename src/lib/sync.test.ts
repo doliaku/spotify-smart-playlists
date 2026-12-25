@@ -234,3 +234,15 @@ describe('demo library', () => {
     expect(await titles(lists[0])).toEqual(['Money']);
   });
 });
+
+describe('demo genres and top tracks', () => {
+  it('provides both, even for a library saved before they existed', async () => {
+    const library = createDemoLibrary();
+    const tracks = await createDemoProvider(() => library, () => {}).getTracks(LIKED_ID);
+    expect(library.catalog.every((t) => t.genres === undefined)).toBe(true);
+    expect(tracks.every((t) => t.genres!.length > 0)).toBe(true);
+    for (const range of ['short_term', 'medium_term', 'long_term'] as const) {
+      expect(tracks.some((t) => t.topRanges!.includes(range))).toBe(true);
+    }
+  });
+});

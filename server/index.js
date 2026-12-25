@@ -2,7 +2,7 @@ import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DATE_UNITS, FIELD_LABELS, LIMIT_UNITS, SORT_LABELS, opsFor } from '../src/lib/labels';
-import { isRelativeDateOp } from '../src/lib/rules';
+import { isRelativeDateOp, TOP_RANGES } from '../src/lib/rules';
 import { openStore } from './store.js';
 import { ApiError, createSyncService } from './sync-service.js';
 
@@ -19,6 +19,7 @@ const isRule = (rule) => {
   }
   return hasKey(FIELD_LABELS, rule.field) && hasKey(opsFor(rule.field), rule.op) &&
     typeof rule.value === 'string' && (rule.value2 === undefined || typeof rule.value2 === 'string') &&
+    (rule.field !== 'topTracks' || hasKey(TOP_RANGES, rule.value)) &&
     (!isRelativeDateOp(rule.op) || !rule.value2 || hasKey(DATE_UNITS, rule.value2));
 };
 const isLimit = (limit, unit = 'tracks') =>
@@ -35,6 +36,7 @@ export function createServer({
   fetcher,
   distDir = dist,
   startScheduler = true,
+  genreGapMs,
 } = {}) {
   if (!Number.isInteger(syncIntervalMs) || syncIntervalMs < 1 || syncIntervalMs > 2_147_483_647) {
     throw new Error('SYNC_INTERVAL_MS must be an integer between 1 and 2147483647.');
@@ -45,6 +47,7 @@ export function createServer({
     fetcher,
     intervalMs: syncIntervalMs,
     startScheduler,
+    genreGapMs,
   });
   const accountFor = (req) => service.authorize(req.get('Authorization'), req.query.userId ?? req.body?.userId);
 

@@ -1,7 +1,23 @@
-import type { Criteria, LimitUnit, NumberField, Rule, RuleNode, SortKey, TextField, Track } from './types';
+import type { Criteria, LimitUnit, NumberField, Rule, RuleNode, SortKey, TextField, TopRange, Track } from './types';
 
 export const isTextField = (field: Rule['field']): field is TextField =>
-  field === 'artist' || field === 'title' || field === 'album';
+  field === 'artist' || field === 'genre' || field === 'title' || field === 'album';
+
+export const TOP_RANGES: Record<TopRange, string> = {
+  short_term: 'Últimas 4 semanas',
+  medium_term: 'Últimos 6 meses',
+  long_term: 'De siempre',
+};
+
+const isTopRange = (value: string): value is TopRange => Object.hasOwn(TOP_RANGES, value);
+
+/** The extra track data a rule set reads. */
+export function ruleNeeds(rules: RuleNode[]): { genre: boolean; ranges: TopRange[] } {
+  const leaves = (nodes: RuleNode[]): Rule[] => nodes.flatMap((node) => ('rules' in node ? leaves(node.rules) : [node]));
+  const all = leaves(rules);
+  const ranges = all.flatMap((r) => (r.field === 'topTracks' && isTopRange(r.value) ? [r.value] : []));
+  return { genre: all.some((r) => r.field === 'genre'), ranges: [...new Set(ranges)].sort() };
+}
 
 export const normalize = (text: string) =>
   text
@@ -44,6 +60,7 @@ export function isRuleComplete(rule: RuleNode): boolean {
     if (isRelativeDateOp(rule.op)) return /^[1-9]\d*$/.test(rule.value.trim());
     return isDay(rule.value) && (rule.op !== 'between' || isDay(rule.value2));
   }
+  if (rule.field === 'topTracks') return isTopRange(rule.value);
   if (isTextField(rule.field)) return normalize(rule.value) !== '';
   if (parseNumber(rule.field, rule.value) === null) return false;
   return rule.op !== 'between' || parseNumber(rule.field, rule.value2) !== null;
@@ -97,10 +114,17 @@ export function matchesRule(track: Track, rule: RuleNode, now = new Date()): boo
     if (isRelativeDateOp(rule.op)) return (added.getTime() >= cutoff(now, rule)) === (rule.op === 'inLast');
     return compare(day(added), rule.op, rule.value, rule.value2 ?? '');
   }
+  if (rule.field === 'topTracks') {
+    return Boolean(track.topRanges?.includes(rule.value as TopRange)) === (rule.op === 'is');
+  }
   if (isTextField(rule.field)) {
     const needle = normalize(rule.value);
     const values = (
-      rule.field === 'artist' ? track.artists : [rule.field === 'title' ? track.title : track.album]
+      rule.field === 'artist'
+        ? track.artists
+        : rule.field === 'genre'
+          ? track.genres ?? []
+          : [rule.field === 'title' ? track.title : track.album]
     ).map(normalize);
     switch (rule.op) {
       case 'contains':

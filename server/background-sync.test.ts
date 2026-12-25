@@ -26,6 +26,7 @@ function spotifyMock() {
     revoke: false,
     refreshError: '',
     rateLimit: false,
+    noTopScope: false,
     setSource(tracks: string[]) {
       source = tracks;
       sourceVersion++;
@@ -52,6 +53,16 @@ function spotifyMock() {
         if (mock.profileBlocked) return json({ error: { message: 'Unavailable' } }, 503);
         const refreshed = new Headers(init?.headers).get('Authorization')?.startsWith('Bearer access-');
         return json({ id: refreshed ? mock.refreshedUser : 'lucas', display_name: 'Lucas' });
+      }
+      if (url.hostname === 'musicbrainz.org') {
+        if (url.pathname === '/ws/2/url') {
+          return json({ urls: ['matching-band', 'other-band'].map((id) => ({ resource: `https://open.spotify.com/artist/${id}`, relations: [{ artist: { id } }] })) });
+        }
+        return json({ artists: [{ id: 'matching-band', name: 'Matching Band', tags: [{ name: 'rock', count: 3 }] }] });
+      }
+      if (url.pathname === '/v1/me/top/tracks') {
+        if (mock.noTopScope) return json({ error: { message: 'Insufficient client scope' } }, 403);
+        return json({ items: [{ id: 'kept', uri: 'spotify:track:kept', type: 'track' }] });
       }
       if (url.pathname === '/v1/me/tracks') return json({ total: 0, items: [], next: null });
       if (url.pathname === '/v1/me/playlists' && method === 'GET') {
@@ -81,7 +92,7 @@ function spotifyMock() {
           const track = uri.split(':').at(-1)!;
           return {
             added_at: track === 'kept' ? '2026-01-02T00:00:00Z' : '2026-01-01T00:00:00Z',
-            item: { id: track, uri, name: track, type: 'track', duration_ms: 60_000, artists: [{ name: track === 'other' ? 'Other Band' : 'Matching Band' }] },
+            item: { id: track, uri, name: track, type: 'track', duration_ms: 60_000, artists: [{ id: track === 'other' ? 'other-band' : 'matching-band', name: track === 'other' ? 'Other Band' : 'Matching Band' }] },
           };
         }), next: null });
       }
@@ -113,7 +124,7 @@ describe('server-only Spotify sync', () => {
   const targetTracks = () => spotify.targets.get('target-1')?.tracks;
 
   async function listen(startScheduler = true) {
-    const { app, stop } = createServer({ dataDir, syncIntervalMs: interval, fetcher: spotify.fetch, startScheduler });
+    const { app, stop } = createServer({ dataDir, syncIntervalMs: interval, fetcher: spotify.fetch, startScheduler, genreGapMs: 0 });
     const listener = app.listen(0, '127.0.0.1');
     await new Promise<void>((resolve) => listener.once('listening', resolve));
     base = `http://127.0.0.1:${(listener.address() as AddressInfo).port}/api`;
@@ -214,6 +225,28 @@ describe('server-only Spotify sync', () => {
     expect(spotify.targets.size).toBe(1);
     expect(await (await api('auth/token?force=1')).json()).toMatchObject({ accessToken: 'access-5' });
     expect(spotify.refreshes.at(-1)).toBe('refresh-4');
+  });
+
+  it('syncs genre and top tracks rules, and keeps the playlist when the permission is missing', async () => {
+    await listen(false);
+    await connect();
+    spotify.setSource(['old', 'kept', 'other']);
+    const rules = [{ id: 'g', field: 'genre', op: 'contains', value: 'rock' }];
+    const put = (next: unknown[]) => api('smart-playlists', 'PUT', { smartPlaylists: [{ ...list, rules: next }] });
+    expect((await put([{ id: 't', field: 'topTracks', op: 'is', value: 'forever' }])).status).toBe(400);
+    expect((await put(rules)).status).toBe(200);
+    await api('sync', 'POST', { force: true });
+    expect(targetTracks()).toEqual(['spotify:track:old', 'spotify:track:kept']);
+
+    spotify.noTopScope = true;
+    expect((await put([...rules, { id: 't', field: 'topTracks', op: 'is', value: 'short_term' }])).status).toBe(200);
+    const denied = await (await api('sync', 'POST', { force: true })).json();
+    expect(denied).toMatchObject({ connected: true, smartPlaylists: [{ error: expect.stringContaining('vuelve a conectar') }] });
+    expect(targetTracks()).toEqual(['spotify:track:old', 'spotify:track:kept']);
+
+    spotify.noTopScope = false;
+    await api('sync', 'POST', { force: true });
+    expect(targetTracks()).toEqual(['spotify:track:kept']);
   });
 
   it('records invalid_grant and does not continue syncing after logout', async () => {
