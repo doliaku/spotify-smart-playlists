@@ -1,3 +1,4 @@
+import { SpotifyError } from './errors';
 import { evaluate, isRuleComplete } from './rules';
 import type { LogEntry, MusicProvider, PlaylistInfo, SmartPlaylist, WritePlan } from './types';
 
@@ -34,17 +35,17 @@ const describe = (plan: WritePlan, others: number) => {
 async function syncOne(
   provider: MusicProvider,
   list: SmartPlaylist,
-  playlists: PlaylistInfo[],
+  playlists: Map<string, PlaylistInfo>,
   hooks: SyncHooks,
   force: boolean,
 ) {
-  if (!playlists.some((p) => p.id === list.sourceId)) {
+  if (!playlists.has(list.sourceId)) {
     throw new Error('La lista origen ya no está disponible. Edita la regla y elige otra.');
   }
   if (list.rules.length === 0 || !list.rules.every(isRuleComplete)) {
     throw new Error('Hay reglas incompletas.');
   }
-  const target = playlists.find((p) => p.id === list.targetId);
+  const target = list.targetId ? playlists.get(list.targetId) : undefined;
   if (list.targetId && !target) {
     throw new Error('La playlist destino no está en tu biblioteca. Si la borraste, usa “Volver a crear”.');
   }
@@ -56,10 +57,15 @@ async function syncOne(
   const created = !targetId;
 
   if (!targetId) {
-    targetId = (await provider.createPlaylist(list.name)).id;
+    const target = await provider.createPlaylist(list.name);
+    targetId = target.id;
+    playlists.set(target.id, target);
     hooks.patch(list.id, { targetId });
   } else {
-    if (target!.name !== list.name) await provider.renamePlaylist(targetId, list.name);
+    if (target && target.name !== list.name) {
+      await provider.renamePlaylist(targetId, list.name);
+      playlists.set(targetId, { ...target, name: list.name });
+    }
     current = (await provider.getTracks(targetId, force)).map((t) => t.uri);
     others = provider.otherItems?.(targetId) ?? 0;
   }
@@ -69,6 +75,7 @@ async function syncOne(
   if (others) plan.strategy = 'replace';
   if (plan.strategy !== 'none') await provider.writePlaylist(targetId, plan, desired);
 
+  playlists.set(targetId, { ...playlists.get(targetId)!, total: desired.length });
   hooks.patch(list.id, { lastSync: new Date().toISOString(), trackCount: desired.length, error: undefined });
   if (created) {
     hooks.log({ playlistName: list.name, kind: 'created', message: `Playlist creada con ${desired.length} temas` });
@@ -83,15 +90,16 @@ export async function syncAll(
   hooks: SyncHooks,
   force = false,
 ): Promise<PlaylistInfo[]> {
-  const playlists = await provider.listPlaylists();
+  const playlists = new Map((await provider.listPlaylists()).map((playlist) => [playlist.id, playlist]));
   for (const list of lists) {
     try {
       await syncOne(provider, list, playlists, hooks, force);
     } catch (error) {
+      if (error instanceof SpotifyError && (error.code === 'rate_limited' || error.code === 'auth_expired' || error.code === 'invalid_client')) throw error;
       const message = error instanceof Error ? error.message : String(error);
       if (message !== list.error) hooks.log({ playlistName: list.name, kind: 'error', message });
       hooks.patch(list.id, { error: message });
     }
   }
-  return playlists;
+  return [...playlists.values()];
 }

@@ -10,13 +10,13 @@ async function start() {
     window.location.replace(window.location.href.replace('//localhost', '//127.0.0.1'));
     return;
   }
-  let loginError = '';
+  let loginError: Error | null = null;
   if (window.location.pathname.startsWith('/callback')) {
     try {
       await completeLogin(window.location.search);
       save('mode', 'spotify');
     } catch (error) {
-      loginError = error instanceof Error ? error.message : String(error);
+      loginError = error instanceof Error ? error : new Error(String(error));
     }
     window.history.replaceState(null, '', '/');
   }

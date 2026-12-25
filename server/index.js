@@ -1,6 +1,8 @@
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DATE_UNITS, FIELD_LABELS, LIMIT_UNITS, SORT_LABELS, opsFor } from '../src/lib/labels';
+import { isRelativeDateOp } from '../src/lib/rules';
 import { openStore } from './store.js';
 import { ApiError, createSyncService } from './sync-service.js';
 
@@ -8,15 +10,22 @@ const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist
 
 const text = (value) => typeof value === 'string' && value.trim().length > 0;
 const spotifyId = (value) => typeof value === 'string' && /^[\w-]+$/.test(value);
-const textFields = ['artist', 'title', 'album'];
-const numberFields = ['year', 'duration', 'popularity'];
-const isRule = (rule) => rule && text(rule.id) && typeof rule.value === 'string' &&
-  (rule.value2 === undefined || typeof rule.value2 === 'string') &&
-  (textFields.includes(rule.field) && ['contains', 'notContains', 'is', 'isNot', 'startsWith'].includes(rule.op) ||
-    numberFields.includes(rule.field) && ['equals', 'before', 'after', 'between'].includes(rule.op));
+const isMatch = (match) => match === 'all' || match === 'any';
+const hasKey = (options, key) => typeof key === 'string' && Object.hasOwn(options, key);
+const isRule = (rule) => {
+  if (!rule || !text(rule.id)) return false;
+  if ('rules' in rule) {
+    return isMatch(rule.match) && Array.isArray(rule.rules) && rule.rules.length > 0 && rule.rules.every(isRule);
+  }
+  return hasKey(FIELD_LABELS, rule.field) && hasKey(opsFor(rule.field), rule.op) &&
+    typeof rule.value === 'string' && (rule.value2 === undefined || typeof rule.value2 === 'string') &&
+    (!isRelativeDateOp(rule.op) || !rule.value2 || hasKey(DATE_UNITS, rule.value2));
+};
+const isLimit = (limit, unit = 'tracks') =>
+  hasKey(LIMIT_UNITS, unit) && (limit === null ||
+    (Number.isFinite(limit) && limit > 0 && (unit !== 'tracks' || Number.isInteger(limit))));
 const isList = (list) => list && text(list.id) && text(list.name) && spotifyId(list.sourceId) &&
-  ['all', 'any'].includes(list.match) && ['source', 'yearAsc', 'yearDesc', 'title', 'artist', 'popularity', 'duration'].includes(list.sort) &&
-  (list.limit === null || (Number.isInteger(list.limit) && list.limit > 0)) &&
+  isMatch(list.match) && hasKey(SORT_LABELS, list.sort) && isLimit(list.limit, list.limitUnit) &&
   (list.targetId == null || spotifyId(list.targetId)) &&
   Array.isArray(list.rules) && list.rules.every(isRule);
 
@@ -87,9 +96,12 @@ export function createServer({
   });
   app.use((error, _req, res, next) => {
     if (res.headersSent) return next(error);
-    const status = error.status ?? 500;
+    const status = error.status ?? (error.code === 'network' ? 502 : 500);
+    if (error.code === 'rate_limited') res.set('Retry-After', String(error.retryAfterSec));
     res.status(status).json({
-      error: error instanceof ApiError ? error.message : status === 400 ? 'Solicitud no válida.' : 'Error del servidor.',
+      error: error instanceof ApiError || error.name === 'SpotifyError'
+        ? error.message : status === 400 ? 'Solicitud no válida.' : 'Error del servidor.',
+      ...(error.code === 'invalid_client' || error.code === 'network' ? { code: error.code } : {}),
     });
   });
   return { app, stop: service.stop };

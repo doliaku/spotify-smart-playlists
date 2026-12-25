@@ -1,18 +1,20 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createSpotifyProvider, SpotifyError } from '../src/lib/spotify';
+import { expiredSession, rateLimited, rejectedClient, retryAfterSeconds, spotifyNetworkError } from '../src/lib/errors';
 import { syncAll } from '../src/lib/sync';
 import { LIKED_ID } from '../src/lib/types';
 
 export class ApiError extends Error {
-  constructor(status, message) {
+  constructor(status, message, code) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
 const hash = (key) => createHash('sha256').update(key).digest('hex');
 const reconnect = 'Sesión de Spotify cerrada. Vuelve a conectar.';
-const wrongClient = () => new ApiError(403, 'Esta cuenta debe conectarse con el mismo Client ID de Spotify.');
+const wrongClient = () => new ApiError(403, 'Esta cuenta debe conectarse con el mismo Client ID de Spotify.', 'invalid_client');
 const expired = (tokens) => tokens.expiresAt <= Date.now() + 60_000;
 const managed = ['targetId', 'lastSync', 'trackCount', 'error'];
 
@@ -22,6 +24,7 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
   const refreshing = new Map();
   const providers = new Map();
   const running = new Map();
+  const cooldowns = new Map();
   const spotifyFetch = (url, init) => fetcher(url, { ...init, signal: AbortSignal.timeout(20_000) });
 
   function exclusive(id, action) {
@@ -39,6 +42,24 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
     save();
   }
 
+  function remaining(id) {
+    return Math.max(0, Math.ceil(((cooldowns.get(id) ?? 0) - Date.now()) / 1000));
+  }
+
+  function rememberCooldown(id, error) {
+    if (error.code !== 'rate_limited' || !error.retryAfterSec) return;
+    cooldowns.set(id, Math.max(cooldowns.get(id) ?? 0, Date.now() + error.retryAfterSec * 1000));
+  }
+
+  function invalidate(account, tokens, error) {
+    if (account.tokens !== tokens) return;
+    delete account.tokens;
+    providers.delete(account.user.id);
+    account.lastErrorCode = error.code === 'invalid_client' ? 'invalid_client' : 'auth_expired';
+    account.lastError = account.lastErrorCode === 'invalid_client' ? error.message : reconnect;
+    log(account, { playlistName: 'Spotify', kind: 'error', message: account.lastError });
+  }
+
   async function refresh(tokens) {
     const response = await spotifyFetch('https://accounts.spotify.com/api/token', {
       method: 'POST',
@@ -48,9 +69,11 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
         client_id: tokens.clientId,
         refresh_token: tokens.refreshToken,
       }),
-    });
+    }).catch(() => { throw spotifyNetworkError(); });
     const data = await response.json().catch(() => ({}));
-    if (data?.error === 'invalid_grant') throw new ApiError(401, reconnect);
+    if (data?.error === 'invalid_client') throw rejectedClient(response.status);
+    if (data?.error === 'invalid_grant' || [400, 401].includes(response.status)) throw expiredSession(401);
+    if (response.status === 429) throw rateLimited(retryAfterSeconds(response.headers.get('Retry-After')));
     if (!response.ok || !data?.access_token || !Number.isFinite(data.expires_in)) {
       throw new ApiError(502, `Spotify no pudo renovar la sesión (${response.status}).`);
     }
@@ -64,6 +87,8 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
 
   async function getToken(account, force = false, rejectedToken) {
     const id = account.user.id;
+    const wait = remaining(id);
+    if (wait) throw rateLimited(wait, true);
     if (refreshing.has(id)) return refreshing.get(id);
     const { tokens } = account;
     if (!tokens) throw new ApiError(401, reconnect);
@@ -86,12 +111,8 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
         save();
         return current;
       } catch (error) {
-        if (error.status === 401 && account.tokens === current) {
-          delete account.tokens;
-          providers.delete(id);
-          account.lastError = reconnect;
-          log(account, { playlistName: 'Spotify', kind: 'error', message: reconnect });
-        }
+        if (error.status === 401 || error.code === 'invalid_client') invalidate(account, current, error);
+        rememberCooldown(id, error);
         throw error;
       } finally {
         refreshing.delete(id);
@@ -107,6 +128,10 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
       const provider = createSpotifyProvider(
         async (force, rejectedToken) => (await getToken(account, force, rejectedToken)).accessToken,
         spotifyFetch,
+        (rejectedToken) => {
+          const tokens = account.tokens;
+          if (tokens?.accessToken === rejectedToken) invalidate(account, tokens, expiredSession(401));
+        },
       );
       const { getTracks } = provider;
       provider.getTracks = (playlistId, force) => getTracks(playlistId, force || playlistId === LIKED_ID);
@@ -124,6 +149,8 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
       log: account.log,
       lastRun: account.lastRun ?? null,
       lastError: account.lastError ?? null,
+      lastErrorCode: account.lastErrorCode,
+      retryAfterSec: remaining(account.user.id),
       syncing: running.has(account.user.id),
       intervalMs,
     };
@@ -134,7 +161,7 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
     const current = running.get(id);
     if (current && (!force || current.force)) return current.promise;
     const promise = exclusive(id, async () => {
-      if (!account.tokens || !account.smartPlaylists.length) return;
+      if (!account.tokens || !account.smartPlaylists.length || remaining(id)) return;
       try {
         await syncAll(providerFor(account), account.smartPlaylists, {
           patch(listId, patch) {
@@ -149,8 +176,9 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
           save();
         }
       } catch (error) {
+        rememberCooldown(id, error);
         const message = error instanceof ApiError || error instanceof SpotifyError
-          ? error.message
+          ? account.tokens ? error.message : account.lastError ?? error.message
           : 'No se pudo sincronizar con Spotify.';
         if (account.lastError !== message) {
           account.lastError = message;
@@ -207,7 +235,7 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
         verified = await refresh(tokens);
         user = await createSpotifyProvider(async () => verified.accessToken, spotifyFetch).getUser();
       } catch (error) {
-        if (error instanceof ApiError) throw error;
+        if (error instanceof ApiError || error instanceof SpotifyError) throw error;
         throw error.status === 401 ? new ApiError(401, reconnect) : new ApiError(502, 'No se pudo verificar la cuenta de Spotify.');
       }
       if (typeof user.id !== 'string' || !user.id) throw new ApiError(502, 'Spotify no devolvió una cuenta válida.');
@@ -220,6 +248,8 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
         if (clientId && clientId !== tokens.clientId) throw wrongClient();
         Object.assign(current, { user, clientId: tokens.clientId, tokens: verified, sessionHash: hash(sessionKey) });
         delete current.lastError;
+        delete current.lastErrorCode;
+        cooldowns.delete(user.id);
         accounts.set(user.id, current);
         providers.delete(user.id);
         save();

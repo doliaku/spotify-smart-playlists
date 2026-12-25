@@ -1,3 +1,5 @@
+import { expiredSession, rateLimited, rejectedClient, retryAfterSeconds, SpotifyError, spotifyNetworkError } from './errors';
+
 import type { ModeData, SmartPlaylist } from './types';
 
 const SCOPES = [
@@ -23,6 +25,7 @@ interface Tokens {
 interface Session {
   userId: string;
   sessionKey: string;
+  rejected?: true;
 }
 
 export interface SpotifyState extends ModeData {
@@ -33,6 +36,8 @@ export interface SpotifyState extends ModeData {
   syncing: boolean;
   lastRun: string | null;
   lastError: string | null;
+  lastErrorCode?: 'invalid_client' | 'auth_expired';
+  retryAfterSec?: number;
   intervalMs: number;
 }
 
@@ -43,8 +48,25 @@ const base64Url = (bytes: Uint8Array) =>
 
 const randomString = () => base64Url(crypto.getRandomValues(new Uint8Array(48)));
 
+function readTokens(): Tokens | Session | null {
+  try {
+    const saved = JSON.parse(localStorage.getItem(TOKENS_KEY) ?? 'null');
+    return saved && typeof saved === 'object' ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
 export function getTokens(): Tokens | Session | null {
-  return JSON.parse(localStorage.getItem(TOKENS_KEY) ?? 'null');
+  const saved = readTokens();
+  return saved && 'sessionKey' in saved && saved.rejected ? null : saved;
+}
+
+export const hasSession = () => Boolean(getSession());
+
+export function hasRejectedSession() {
+  const saved = readTokens();
+  return Boolean(saved && 'sessionKey' in saved && saved.rejected);
 }
 
 export function getSession() {
@@ -52,16 +74,22 @@ export function getSession() {
   return !saved ? '' : 'sessionKey' in saved ? saved.sessionKey : saved.session ?? saved.refreshToken;
 }
 
-function assertSession(expected: string) {
-  const current = getSession();
-  if (!current) throw new Error('Sesión de Spotify cerrada. Vuelve a conectar.');
-  if (current !== expected) throw new Error('La cuenta de Spotify cambió en otra pestaña.');
+export function clearTokens() {
+  const saved = readTokens();
+  if (saved && 'sessionKey' in saved) {
+    localStorage.setItem(TOKENS_KEY, JSON.stringify({ ...saved, rejected: true }));
+  } else {
+    localStorage.removeItem(TOKENS_KEY);
+  }
 }
 
-class SessionError extends Error {
-  constructor(message: string, readonly status: number) {
-    super(message);
-  }
+export const isValidClientId = (id: string): boolean => /^[0-9a-f]{32}$/i.test(id.trim());
+export const invalidClientIdMessage =
+  'Un Client ID de Spotify tiene 32 caracteres hexadecimales (0–9, a–f). Copialo desde el Spotify Developer Dashboard.';
+function assertSession(expected: string) {
+  const current = getSession();
+  if (!current) throw expiredSession();
+  if (current !== expected) throw new SpotifyError('auth_expired', 'La cuenta de Spotify cambió en otra pestaña.');
 }
 
 async function request<T>(path: string, method = 'GET', body?: unknown, session?: Session): Promise<T> {
@@ -72,10 +100,18 @@ async function request<T>(path: string, method = 'GET', body?: unknown, session?
       ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  }).catch(() => { throw spotifyNetworkError(); });
   if (response.status === 204) return undefined as T;
   const data = await response.json().catch(() => null);
-  if (!response.ok || !data) throw new SessionError(data?.error ?? 'No se pudo conectar con el servidor.', response.status);
+  if (!response.ok || !data) {
+    if (data?.code === 'invalid_client') {
+      throw new SpotifyError('invalid_client', data.error ?? rejectedClient().message, undefined, response.status);
+    }
+    if (response.status === 401) throw expiredSession(response.status);
+    if (response.status === 429) throw rateLimited(retryAfterSeconds(response.headers.get('Retry-After')));
+    if (data?.code === 'network') throw spotifyNetworkError();
+    throw new SpotifyError('api_error', data?.error ?? 'No se pudo conectar con el servidor.', undefined, response.status);
+  }
   return data;
 }
 
@@ -97,7 +133,10 @@ async function ensureSession(expected: string) {
   const saved = getTokens()!;
   if ('sessionKey' in saved) return saved;
   if (registering?.expected === expected) return registering.promise;
-  const promise = register(saved, expected).finally(() => {
+  const promise = register(saved, expected).catch((error: unknown) => {
+    clearRejectedSession(expected, error);
+    throw error;
+  }).finally(() => {
     if (registering?.promise === promise) registering = undefined;
   });
   registering = { expected, promise };
@@ -105,23 +144,36 @@ async function ensureSession(expected: string) {
 }
 
 export async function logout() {
-  const saved = getTokens();
+  const saved = readTokens();
   const expected = getSession();
   if (saved && 'sessionKey' in saved) {
     try {
       await request<void>('auth/session', 'DELETE', undefined, saved);
     } catch (error) {
-      if (!(error instanceof SessionError && error.status === 401)) throw error;
+      if (!(error instanceof SpotifyError && error.status === 401)) throw error;
     }
+    const current = readTokens();
+    if (current && 'sessionKey' in current && current.sessionKey === saved.sessionKey) {
+      localStorage.removeItem(TOKENS_KEY);
+    }
+    return;
   }
   if (getSession() === expected) localStorage.removeItem(TOKENS_KEY);
 }
 
 async function authenticated<T>(session: Session, path: string, method?: string, body?: unknown) {
   assertSession(session.sessionKey);
-  const data = await request<T>(path, method, body, session);
+  const data = await request<T>(path, method, body, session).catch((error: unknown) => {
+    clearRejectedSession(session.sessionKey, error);
+    throw error;
+  });
   assertSession(session.sessionKey);
   return data;
+}
+
+function clearRejectedSession(expected: string, error: unknown) {
+  if (getSession() === expected && error instanceof SpotifyError &&
+    (error.code === 'invalid_client' || error.code === 'auth_expired')) clearTokens();
 }
 
 export const connectSpotify = async (expected: string) => (await ensureSession(expected)).sessionKey;
@@ -138,8 +190,10 @@ export const syncSpotifyLists = async (expected: string, force: boolean) =>
   authenticated<SpotifyState>(await ensureSession(expected), 'sync', 'POST', { force });
 
 export async function startLogin(clientId: string) {
+  if (!isValidClientId(clientId)) throw new SpotifyError('invalid_client', invalidClientIdMessage);
+  clientId = clientId.trim();
   if (!crypto.subtle) {
-    throw new Error('Spotify requiere HTTPS o http://127.0.0.1 para iniciar sesión.');
+    throw new SpotifyError('api_error', 'Spotify requiere HTTPS o http://127.0.0.1 para iniciar sesión.');
   }
   const verifier = randomString();
   const state = randomString();
@@ -162,10 +216,20 @@ async function requestTokens(clientId: string, body: Record<string, string>) {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ client_id: clientId, ...body }),
-  });
+  }).catch(() => { throw spotifyNetworkError(); });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(`Spotify rechazó el inicio de sesión: ${data.error_description ?? response.status}. Vuelve a conectar.`);
+    if (data?.error === 'invalid_client') {
+      throw rejectedClient(response.status);
+    }
+    if (response.status === 429) {
+      const seconds = retryAfterSeconds(response.headers.get('Retry-After'));
+      throw new SpotifyError('rate_limited', `Spotify limitó las solicitudes. Esperá ${seconds} s y volvé a conectar.`, seconds, 429);
+    }
+    throw new SpotifyError('api_error', `Spotify rechazó la solicitud de sesión (${response.status}). Volvé a intentar.`, undefined, response.status);
+  }
+  if (!data?.access_token || !Number.isFinite(data.expires_in) || !data.refresh_token) {
+    throw new SpotifyError('api_error', 'Spotify devolvió una sesión incompleta. Volvé a intentar.');
   }
   const tokens: Tokens = {
     clientId,
@@ -178,12 +242,24 @@ async function requestTokens(clientId: string, body: Record<string, string>) {
 
 export async function completeLogin(search: string) {
   const params = new URLSearchParams(search);
-  const pending = JSON.parse(sessionStorage.getItem(PENDING_KEY) ?? 'null');
+  const stored = sessionStorage.getItem(PENDING_KEY);
   sessionStorage.removeItem(PENDING_KEY);
-  if (params.get('error')) throw new Error(`Spotify canceló la conexión (${params.get('error')}).`);
+  const error = params.get('error');
+  if (error === 'access_denied') {
+    throw new SpotifyError('auth_cancelled', 'Cancelaste el inicio de sesión en Spotify. Podés volver a intentarlo cuando quieras.');
+  }
+  if (error) {
+    throw new SpotifyError('auth_cancelled', `Spotify no pudo completar la conexión (${error}). Podés volver a intentarlo.`);
+  }
+  let pending: { clientId: string; state: string; verifier: string } | null = null;
+  try {
+    pending = JSON.parse(stored ?? 'null');
+  } catch {
+    // Treat corrupt login data as an expired attempt.
+  }
   const code = params.get('code');
-  if (!pending || !code || params.get('state') !== pending.state) {
-    throw new Error('La respuesta de Spotify no coincide con el pedido. Vuelve a conectar.');
+  if (!pending?.state || !pending.verifier || !code || params.get('state') !== pending.state) {
+    throw new SpotifyError('auth_state_mismatch', 'La sesión de inicio de sesión venció o no coincide. Intentá conectar de nuevo.');
   }
   const expected = getSession();
   const tokens = await requestTokens(pending.clientId, {

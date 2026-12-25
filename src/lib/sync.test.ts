@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { addToDemoPlaylist, createDemoData, createDemoLibrary, createDemoProvider, previewDemoTrack } from './demo';
+import { SpotifyError } from './errors';
 import { load, save } from './storage';
 import { planSync, syncAll } from './sync';
 import { LIKED_ID, type LogEntry, type SmartPlaylist } from './types';
@@ -86,6 +87,26 @@ describe('syncAll', () => {
     await run();
     expect(lists[0].error).toMatch('destino');
     expect(library().playlists).toHaveLength(count);
+  });
+
+  it.each(['rate_limited', 'auth_expired', 'invalid_client'] as const)('aborts the remaining playlists on %s', async (code) => {
+    const { provider, lists, run, log } = setup();
+    const error = new SpotifyError(code, 'Spotify no está disponible.');
+    const getTracks = vi.spyOn(provider, 'getTracks').mockRejectedValueOnce(error);
+    await expect(run()).rejects.toBe(error);
+    expect(getTracks).toHaveBeenCalledExactlyOnceWith(lists[0].sourceId, false);
+    expect(lists.every((list) => !list.targetId && !list.error)).toBe(true);
+    expect(log).toEqual([]);
+  });
+
+  it('returns the updated catalog immediately after creating targets', async () => {
+    const { lists, run } = setup();
+    const catalog = await run();
+    for (const list of lists) {
+      expect(catalog.find((playlist) => playlist.id === list.targetId)).toMatchObject({
+        name: list.name, total: list.trackCount,
+      });
+    }
   });
 
   it('persists a source removal and updates all targets sharing the source', async () => {

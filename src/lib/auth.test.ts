@@ -1,11 +1,130 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { getAccessToken, getTokens, logout } from './auth';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearTokens, completeLogin, getAccessToken, getSession, getTokens, hasSession, isValidClientId, logout, startLogin } from './auth';
 
-const store = new Map<string, string>();
-vi.stubGlobal('localStorage', {
-  getItem: (key: string) => store.get(key) ?? null,
-  setItem: (key: string, value: string) => void store.set(key, value),
-  removeItem: (key: string) => void store.delete(key),
+const clientId = '0123456789abcdef0123456789abcdef';
+const pending = { clientId, state: 'expected', verifier: 'test-verifier' };
+const tokenKey = 'ssp.tokens';
+const pendingKey = 'ssp.pkce';
+const fetcher = vi.fn<typeof fetch>();
+
+function storage() {
+  const values = new Map<string, string>();
+  return {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+    removeItem: (key: string) => values.delete(key),
+  };
+}
+
+beforeEach(() => {
+  vi.stubGlobal('sessionStorage', storage());
+  vi.stubGlobal('localStorage', storage());
+  vi.stubGlobal('window', { location: { origin: 'http://127.0.0.1:3000', assign: vi.fn() } });
+  vi.stubGlobal('fetch', fetcher.mockReset());
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('Client ID', () => {
+  it.each([
+    [clientId, true],
+    [`  ${clientId.toUpperCase()} \n`, true],
+    [clientId.slice(1), false],
+    [`g${clientId.slice(1)}`, false],
+    ['   ', false],
+  ])('validates %j', (value, valid) => expect(isValidClientId(value)).toBe(valid));
+
+  it('rejects a malformed Client ID without redirecting or saving pending state', async () => {
+    await expect(startLogin('bad ID')).rejects.toMatchObject({ code: 'invalid_client' });
+    expect(window.location.assign).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem(pendingKey)).toBeNull();
+  });
+});
+
+describe('completeLogin', () => {
+  it.each([
+    ['access_denied', 'Cancelaste el inicio de sesión en Spotify. Podés volver a intentarlo cuando quieras.'],
+    ['server_error', 'Spotify no pudo completar la conexión (server_error). Podés volver a intentarlo.'],
+  ])('reports OAuth error %s and consumes the attempt', async (reason, message) => {
+    sessionStorage.setItem(pendingKey, JSON.stringify(pending));
+    await expect(completeLogin(`?error=${reason}`)).rejects.toMatchObject({ code: 'auth_cancelled', message });
+    expect(sessionStorage.getItem(pendingKey)).toBeNull();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [null, '?code=code&state=expected'],
+    [{ ...pending, verifier: '' }, '?code=code&state=expected'],
+    [{ ...pending, state: '' }, '?code=code'],
+    [pending, '?code=code&state=wrong'],
+    [pending, '?state=expected'],
+  ])('rejects incomplete or mismatched callbacks (%j, %s)', async (request, query) => {
+    if (request) sessionStorage.setItem(pendingKey, JSON.stringify(request));
+    await expect(completeLogin(query)).rejects.toMatchObject({ code: 'auth_state_mismatch' });
+    expect(sessionStorage.getItem(pendingKey)).toBeNull();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('reports an unrecognized Client ID from the token endpoint', async () => {
+    sessionStorage.setItem(pendingKey, JSON.stringify(pending));
+    fetcher.mockResolvedValue(Response.json({ error: 'invalid_client' }, { status: 400 }));
+    await expect(completeLogin('?code=code&state=expected')).rejects.toMatchObject({ code: 'invalid_client', status: 400 });
+    expect(getTokens()).toBeNull();
+  });
+
+  it('tells the user to start a new login after a throttled callback', async () => {
+    sessionStorage.setItem(pendingKey, JSON.stringify(pending));
+    fetcher.mockResolvedValue(new Response(null, { status: 429, headers: { 'Retry-After': '15' } }));
+    await expect(completeLogin('?code=code&state=expected')).rejects.toMatchObject({
+      code: 'rate_limited', retryAfterSec: 15, message: expect.stringContaining('volvé a conectar'),
+    });
+    expect(sessionStorage.getItem(pendingKey)).toBeNull();
+  });
+
+  it('exchanges a valid callback and saves the session', async () => {
+    sessionStorage.setItem(pendingKey, JSON.stringify(pending));
+    fetcher.mockResolvedValueOnce(Response.json({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 }))
+      .mockResolvedValueOnce(Response.json({ user: { id: 'a' }, sessionKey: 'a' }));
+    await completeLogin('?code=code&state=expected');
+    expect(Object.fromEntries(fetcher.mock.calls[0][1]?.body as URLSearchParams)).toMatchObject({
+      grant_type: 'authorization_code', code: 'code', code_verifier: pending.verifier,
+    });
+    expect(fetcher.mock.calls[1][0]).toBe('/api/auth/session');
+    expect(getTokens()).toEqual({ userId: 'a', sessionKey: 'a' });
+  });
+});
+
+describe('getAccessToken', () => {
+  beforeEach(() => {
+    signIn('refresh-session');
+  });
+
+  it('gets an access token from the server and reuses it while it is valid', async () => {
+    fetcher.mockResolvedValue(Response.json({ accessToken: 'new', expiresAt: Date.now() + 3_600_000 }));
+    await expect(getAccessToken()).resolves.toBe('new');
+    expect(fetcher.mock.calls[0][0]).toBe('/api/auth/token');
+    expect(getTokens()).toEqual({ userId: 'refresh-session', sessionKey: 'refresh-session' });
+    await expect(getAccessToken()).resolves.toBe('new');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears the session when the server reports a rejected refresh', async () => {
+    fetcher.mockResolvedValue(Response.json({ error: 'invalid_grant' }, { status: 401 }));
+    await expect(getAccessToken(true)).rejects.toMatchObject({ code: 'auth_expired', status: 401 });
+    expect(getTokens()).toBeNull();
+  });
+
+  it('clears the session and preserves invalid_client when a refresh returns HTTP 400', async () => {
+    fetcher.mockResolvedValue(Response.json({ code: 'invalid_client' }, { status: 400 }));
+    await expect(getAccessToken(true)).rejects.toMatchObject({ code: 'invalid_client', status: 400 });
+    expect(getTokens()).toBeNull();
+  });
+
+  it('keeps the session when the server returns a rate limit', async () => {
+    fetcher.mockResolvedValue(new Response(null, { status: 429, headers: { 'Retry-After': '20' } }));
+    await expect(getAccessToken(true)).rejects.toMatchObject({ code: 'rate_limited', retryAfterSec: 20 });
+    expect(getTokens()).toEqual({ userId: 'refresh-session', sessionKey: 'refresh-session' });
+  });
 });
 
 const signIn = (name: string) =>
@@ -13,6 +132,49 @@ const signIn = (name: string) =>
     'ssp.tokens',
     JSON.stringify({ userId: name, sessionKey: name }),
   );
+
+describe('logout', () => {
+  it('disconnects a server session even after browser credentials were rejected', async () => {
+    signIn('rejected');
+    expect(hasSession()).toBe(true);
+    clearTokens();
+    expect(hasSession()).toBe(false);
+    expect(getTokens()).toBeNull();
+    expect(getSession()).toBe('');
+    await expect(getAccessToken()).rejects.toMatchObject({ code: 'auth_expired' });
+    expect(fetcher).not.toHaveBeenCalled();
+
+    fetcher.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await logout();
+    expect(fetcher).toHaveBeenCalledWith('/api/auth/session', expect.objectContaining({
+      method: 'DELETE', headers: { Authorization: 'Bearer rejected' },
+    }));
+    expect(localStorage.getItem(tokenKey)).toBeNull();
+  });
+
+  it('allows retrying a failed disconnect without removing a replacement session', async () => {
+    signIn('rejected');
+    clearTokens();
+    fetcher.mockRejectedValueOnce(new Error('offline'));
+    await expect(logout()).rejects.toMatchObject({ code: 'network' });
+
+    fetcher.mockImplementationOnce(async () => {
+      signIn('replacement');
+      return new Response(null, { status: 204 });
+    });
+    await logout();
+    expect(fetcher).toHaveBeenLastCalledWith('/api/auth/session', expect.objectContaining({
+      method: 'DELETE', headers: { Authorization: 'Bearer rejected' },
+    }));
+    expect(getSession()).toBe('replacement');
+  });
+
+  it('does not send a disconnect when no server session exists', async () => {
+    expect(hasSession()).toBe(false);
+    await logout();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+});
 
 async function pendingRefresh() {
   let answer!: (response: Response) => void;
@@ -30,9 +192,8 @@ async function pendingRefresh() {
   };
 }
 
-beforeEach(() => signIn('a'));
-
 describe('token refresh', () => {
+  beforeEach(() => signIn('a'));
   it('gets the refreshed token without storing Spotify credentials in the browser', async () => {
     const refresh = await pendingRefresh();
     refresh.succeed();
@@ -44,7 +205,7 @@ describe('token refresh', () => {
     const refresh = await pendingRefresh();
     await logout();
     refresh.succeed();
-    await expect(refresh.token).rejects.toThrow('cerrada');
+    await expect(refresh.token).rejects.toMatchObject({ code: 'auth_expired' });
     expect(getTokens()).toBeNull();
   });
 
@@ -69,7 +230,7 @@ describe('token refresh', () => {
 
   it('registers a legacy browser login once before requesting a server token', async () => {
     const legacy = { clientId: 'c', accessToken: 'legacy', refreshToken: 'legacy-refresh', expiresAt: 0 };
-    localStorage.setItem('ssp.tokens', JSON.stringify(legacy));
+    localStorage.setItem(tokenKey, JSON.stringify(legacy));
     const fetcher = vi.fn(async (url: string, init: RequestInit) => {
       if (url === '/api/auth/session') {
         expect(JSON.parse(String(init.body))).toEqual(legacy);
@@ -83,5 +244,18 @@ describe('token refresh', () => {
     expect(await Promise.all([getAccessToken(), getAccessToken()])).toEqual(['migrated-access', 'migrated-access']);
     expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['/api/auth/session', '/api/auth/token']);
     expect(getTokens()).toEqual({ userId: 'migrated', sessionKey: 'migrated-key' });
+  });
+
+  it('leaves a replacement login intact when the old migration uses the same refresh token', async () => {
+    const legacy = { clientId, accessToken: 'legacy', refreshToken: 'same', expiresAt: 0 };
+    localStorage.setItem(tokenKey, JSON.stringify({ ...legacy, session: 'original' }));
+    let answer!: (response: Response) => void;
+    fetcher.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    const token = getAccessToken();
+    await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+    localStorage.setItem(tokenKey, JSON.stringify({ ...legacy, session: 'replacement' }));
+    answer(Response.json({ error: 'invalid_grant' }, { status: 401 }));
+    await expect(token).rejects.toMatchObject({ code: 'auth_expired' });
+    expect(getTokens()).toMatchObject({ session: 'replacement' });
   });
 });

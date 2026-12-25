@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { createSpotifyProvider, toTrack } from './spotify';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createSpotifyProvider, SpotifyError, toTrack } from './spotify';
 import { syncAll } from './sync';
 import { LIKED_ID, type SmartPlaylist } from './types';
 
@@ -12,6 +12,11 @@ const raw = (id: string, extra = {}) => ({
   album: { name: 'Signos', release_date: '1986-11-10' },
   duration_ms: 1000,
   ...extra,
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 function fake(routes: (url: string, method: string) => unknown) {
@@ -85,6 +90,136 @@ describe('Spotify provider', () => {
     await expect(provider.getTracks('p')).rejects.toThrow('60 s');
     await expect(provider.getTracks('p')).rejects.toThrow('esperar');
     expect(calls).toHaveLength(1);
+  });
+
+  it('forces a token refresh and retries one unauthorized request', async () => {
+    const getToken = vi.fn(async (force?: boolean) => force ? 'fresh' : 'old');
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ id: 'user', display_name: 'User' }));
+    const provider = createSpotifyProvider(getToken, fetcher);
+    await expect(provider.getUser()).resolves.toEqual({ id: 'user', name: 'User' });
+    expect(getToken.mock.calls).toEqual([[false], [true, 'old']]);
+    expect(fetcher.mock.calls.map(([, init]) => new Headers(init?.headers).get('Authorization'))).toEqual(['Bearer old', 'Bearer fresh']);
+  });
+
+  it.each(['auth_expired', 'invalid_client', null] as const)('clears tokens after an auth refresh error (%s) or a second 401', async (refreshError) => {
+    const storage = new Map([['ssp.tokens', JSON.stringify({ sessionKey: 'session', userId: 'user' })]]);
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    });
+    const getToken = vi.fn(async (force?: boolean) => {
+      if (force && refreshError) throw new SpotifyError(refreshError, 'Spotify rechazó la sesión.');
+      return 'token';
+    });
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => new Response(null, { status: 401 }));
+    const provider = createSpotifyProvider(getToken, fetcher);
+    await expect(provider.getUser()).rejects.toMatchObject({ code: refreshError ?? 'auth_expired', ...(refreshError === 'invalid_client' ? {} : { status: 401 }) });
+    expect(JSON.parse(storage.get('ssp.tokens')!)).toMatchObject({ rejected: true, sessionKey: 'session' });
+    expect(getToken.mock.calls).toEqual([[false], [true, 'token']]);
+    expect(fetcher).toHaveBeenCalledTimes(refreshError ? 1 : 2);
+  });
+
+  it.each(['network', 'rate_limited'] as const)('keeps tokens when a forced refresh fails with %s', async (code) => {
+    const error = new SpotifyError(code, 'Spotify no está disponible.');
+    const getToken = vi.fn(async (force?: boolean) => {
+      if (force) throw error;
+      return 'token';
+    });
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 401 }));
+    const removeItem = vi.fn();
+    vi.stubGlobal('localStorage', { removeItem });
+    const provider = createSpotifyProvider(getToken, fetcher);
+    await expect(provider.getUser()).rejects.toBe(error);
+    expect(removeItem).not.toHaveBeenCalled();
+    expect(getToken.mock.calls).toEqual([[false], [true, 'token']]);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns an empty Liked Songs source for an empty library and accepts empty source pages', async () => {
+    const { provider } = fake(() => ({ total: 0, items: [], next: null }));
+    await expect(provider.listPlaylists()).resolves.toEqual([{ id: LIKED_ID, name: 'Canciones que te gustan', total: 0 }]);
+    await expect(provider.getTracks(LIKED_ID)).resolves.toEqual([]);
+    await expect(provider.getTracks('empty')).resolves.toEqual([]);
+  });
+
+  it('loads more than 50 user playlists across pages', async () => {
+    const playlist = (i: number) => ({ id: `p${i}`, name: `Playlist ${i}`, items: { total: i } });
+    const { calls, provider } = fake((url) => {
+      if (url.includes('/tracks')) return { total: 0 };
+      if (url.includes('offset=50')) return { items: [playlist(50)], next: null };
+      return { items: Array.from({ length: 50 }, (_, i) => playlist(i)), next: 'https://api.spotify.com/v1/me/playlists?offset=50' };
+    });
+    const catalog = await provider.listPlaylists();
+    expect(catalog).toHaveLength(52);
+    expect(catalog.at(-1)).toMatchObject({ id: 'p50', total: 50 });
+    expect(calls.map((call) => call.url)).toEqual(['/me/tracks?limit=1', '/me/playlists?limit=50', '/me/playlists?offset=50']);
+  });
+
+  it('loads more than 100 playlist items across pages in order', async () => {
+    const path = '/playlists/p/items';
+    const { calls, provider } = fake((url) => {
+      const offset = Number(new URL(url, 'https://api.spotify.com').searchParams.get('offset'));
+      return {
+        items: Array.from({ length: offset === 100 ? 1 : 50 }, (_, i) => ({ item: raw(String(offset + i)) })),
+        next: offset < 100 ? `https://api.spotify.com/v1${path}?offset=${offset + 50}` : null,
+      };
+    });
+    const tracks = await provider.getTracks('p');
+    expect(tracks.map((track) => track.id)).toEqual(Array.from({ length: 101 }, (_, i) => String(i)));
+    expect(calls).toHaveLength(3);
+  });
+
+  it('rejects a pagination cycle instead of returning a partial library', async () => {
+    const { calls, provider } = fake((url) => ({
+      items: [],
+      next: url.includes('offset') ? '?limit=50' : '?offset=50',
+    }));
+    await expect(provider.getTracks('p')).rejects.toMatchObject({ code: 'api_error' });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('reports a malformed next-page URL as an API error', async () => {
+    const { calls, provider } = fake(() => ({ items: [], next: 'https://[' }));
+    await expect(provider.getTracks('p')).rejects.toMatchObject({ code: 'api_error' });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('chunks large incremental additions and removals in order', async () => {
+    const { calls, provider } = fake(() => ({}));
+    const added = Array.from({ length: 201 }, (_, i) => `spotify:track:a${i}`);
+    const removed = Array.from({ length: 125 }, (_, i) => `spotify:track:r${i}`);
+    await provider.writePlaylist('p', { strategy: 'incremental', added, removed }, []);
+    expect(calls.map(({ method, body }) => [method, (body.uris ?? body.items).length])).toEqual([
+      ['DELETE', 100], ['DELETE', 25], ['POST', 100], ['POST', 100], ['POST', 1],
+    ]);
+    expect(calls.filter((call) => call.method === 'DELETE').flatMap((call) => call.body.items.map((item: { uri: string }) => item.uri))).toEqual(removed);
+    expect(calls.filter((call) => call.method === 'POST').flatMap((call) => call.body.uris)).toEqual(added);
+  });
+
+  it.each([
+    ['15', 15],
+    ['Thu, 01 Jan 2026 00:00:20 GMT', 20],
+    [null, 30],
+    ['invalid', 30],
+  ])('honors Retry-After %j, suppresses calls, and recovers', async (header, seconds) => {
+    const now = Date.parse('2026-01-01T00:00:00Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    let throttled = true;
+    const { calls, provider } = fake(() => throttled
+      ? new Response(null, { status: 429, headers: header === null ? {} : { 'Retry-After': header } })
+      : { items: [{ item: raw('track') }], next: null });
+    await expect(provider.getTracks('p')).rejects.toMatchObject({ code: 'rate_limited', status: 429, retryAfterSec: seconds });
+    throttled = false;
+    vi.setSystemTime(now + (seconds - 1) * 1000);
+    await expect(provider.getTracks('p')).rejects.toMatchObject({ code: 'rate_limited', retryAfterSec: 1 });
+    expect(calls).toHaveLength(1);
+    vi.setSystemTime(now + seconds * 1000);
+    await expect(provider.getTracks('p')).resolves.toMatchObject([{ id: 'track' }]);
+    expect(calls).toHaveLength(2);
   });
 
   it('replaces a destination holding local files or episodes added by hand', async () => {

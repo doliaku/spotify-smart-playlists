@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { SpotifyError } from '../lib/errors';
 import { LIMIT_UNITS, SORT_LABELS } from '../lib/labels';
 import { completeRules, evaluate, isRuleComplete, parseLimit } from '../lib/rules';
 import type { LimitUnit, MusicProvider, PlaylistInfo, SmartPlaylist, SortKey, Track, RuleNode } from '../lib/types';
@@ -9,6 +10,8 @@ interface Props {
   initial?: SmartPlaylist;
   sources: PlaylistInfo[];
   provider: MusicProvider;
+  paused?: boolean;
+  onLoadError?(error: unknown): void;
   revision: number;
   withPopularity: boolean;
   onSave(list: SmartPlaylist): void;
@@ -18,7 +21,7 @@ interface Props {
 const hasValue = (rule: RuleNode): boolean =>
   'rules' in rule ? rule.rules.some(hasValue) : Boolean(rule.value.trim() || (rule.op === 'between' && rule.value2?.trim()));
 
-export function RuleBuilder({ initial, sources, provider, revision, withPopularity, onSave, onCancel }: Props) {
+export function RuleBuilder({ initial, sources, provider, paused, onLoadError, revision, withPopularity, onSave, onCancel }: Props) {
   const [list, setList] = useState<SmartPlaylist>(
     () =>
       initial ?? {
@@ -45,14 +48,19 @@ export function RuleBuilder({ initial, sources, provider, revision, withPopulari
   const version = `${chosen?.total}:${chosen?.snapshotId}`;
 
   useEffect(() => {
+    if (paused) return;
     let cancelled = false;
     const id = list.sourceId;
     provider.getTracks(id).then(
       (tracks) => !cancelled && setLoaded({ id, tracks }),
-      (e: Error) => !cancelled && setLoaded({ id, tracks: [], error: e.message }),
+      (e: Error) => {
+        if (cancelled) return;
+        if (onLoadError && e instanceof SpotifyError && (e.code === 'auth_expired' || e.code === 'rate_limited' || e.code === 'invalid_client')) onLoadError(e);
+        else setLoaded({ id, tracks: [], error: e.message });
+      },
     );
     return () => void (cancelled = true);
-  }, [list.sourceId, provider, version, revision]);
+  }, [list.sourceId, provider, version, paused, onLoadError, revision]);
 
   const source = loaded?.id === list.sourceId ? loaded : null;
   const hasRuleValue = list.rules.some(hasValue);
