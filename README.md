@@ -34,6 +34,8 @@ La app arranca en **modo demo**, sin cuenta de Spotify.
 - La popularidad solo existe en el modo demo: Spotify no la entrega a apps personales.
 - Spotify no informa géneros: se consultan en MusicBrainz (se le envían los artistas de la lista origen). La primera
   consulta de una biblioteca grande tarda cerca de un minuto y algunos artistas no tienen género.
+- Todas las tablas muestran «Género» y «Puesto en Tus más escuchados» (el mejor puesto entre los tres períodos; Spotify
+  no entrega la cantidad de reproducciones).
 - «Tus más escuchados» usa los primeros 50 temas de cada período y pide el permiso `user-top-read`: una sesión
   anterior tiene que desconectar y volver a conectar.
 - No se copian archivos locales ni episodios.

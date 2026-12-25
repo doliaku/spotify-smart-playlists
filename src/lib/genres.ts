@@ -24,7 +24,7 @@ const chunks = <T>(items: T[], size: number) =>
 function genresOf(artist: MbArtist | undefined): string[] {
   const tags = artist?.tags ?? [];
   const minimum = Math.max(1, ...tags.map((tag) => tag.count / 10));
-  return tags.filter((tag) => tag.count >= minimum).map((tag) => tag.name);
+  return tags.filter((tag) => tag.count >= minimum).sort((a, b) => b.count - a.count).map((tag) => tag.name);
 }
 
 /** Looks up genres by Spotify artist id (mapped to their name), remembering every answer. */
@@ -83,9 +83,12 @@ export function createGenreLookup(fetcher: typeof fetch, gapMs = 1100): GenreLoo
   }
 
   return (artists) => {
+    const answer = () => new Map([...artists.keys()].map((id) => [id, known.get(id) ?? []]));
+    // Nothing to ask: don't wait behind a slow lookup.
+    if ([...artists.keys()].every((id) => known.has(id))) return Promise.resolve(answer());
     const result = queue.then(async () => {
       await load([...artists].filter(([id]) => !known.has(id)));
-      return new Map([...artists.keys()].map((id) => [id, known.get(id) ?? []]));
+      return answer();
     });
     queue = result.catch(() => {});
     return result;

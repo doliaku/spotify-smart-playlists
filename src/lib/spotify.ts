@@ -1,7 +1,7 @@
 import { clearTokens } from './auth';
 import { expiredSession, rateLimited, retryAfterSeconds, SpotifyError, spotifyNetworkError } from './errors';
 import { createGenreLookup } from './genres';
-import { ruleNeeds } from './rules';
+import { ruleNeeds, TOP_RANGES } from './rules';
 import { LIKED_ID, type MusicProvider, type PlaylistInfo, type TopRange, type Track } from './types';
 
 const API = 'https://api.spotify.com/v1';
@@ -52,7 +52,9 @@ export function createSpotifyProvider(
   const snapshots = new Map<string, string>();
   const others = new Map<string, number>();
   let blockedUntil = 0;
-  const tops = new Map<TopRange, { at: number; uris: Set<string> }>();
+  const tops = new Map<TopRange, { at: number; ranks: Map<string, number> }>();
+  // Spares the tables one refused request per list. Rules always ask again: the server outlives a sign-in.
+  let topForbidden: unknown;
 
   function checkCooldown() {
     if (Date.now() < blockedUntil) {
@@ -144,7 +146,7 @@ export function createSpotifyProvider(
 
   async function topTracks(range: TopRange) {
     const cached = tops.get(range);
-    if (cached && Date.now() - cached.at < TOP_TTL_MS) return cached.uris;
+    if (cached && Date.now() - cached.at < TOP_TTL_MS) return cached.ranks;
     const page = await call(`/me/top/tracks?time_range=${range}&limit=50`).catch((error: unknown) => {
       if (!(error instanceof SpotifyError) || error.status !== 403) throw error;
       throw new SpotifyError(
@@ -154,9 +156,14 @@ export function createSpotifyProvider(
         403,
       );
     });
-    const uris = new Set<string>(page.items.flatMap((item: any) => toTrack(item)?.uri ?? []));
-    tops.set(range, { at: Date.now(), uris });
-    return uris;
+    const ranks = new Map<string, number>(
+      page.items.flatMap((item: any, i: number) => {
+        const uri = toTrack(item)?.uri;
+        return uri ? [[uri, i + 1]] : [];
+      }),
+    );
+    tops.set(range, { at: Date.now(), ranks });
+    return ranks;
   }
 
   async function withGenres(tracks: Track[]) {
@@ -169,11 +176,29 @@ export function createSpotifyProvider(
   }
 
   return {
+    withGenres,
+
+    async withTopRanks(tracks) {
+      const ranges = Object.keys(TOP_RANGES) as TopRange[];
+      const top: [TopRange, Map<string, number>][] = [];
+      if (topForbidden) throw topForbidden;
+      for (const range of ranges) {
+        top.push([range, await topTracks(range).catch((error: unknown) => {
+          if (error instanceof SpotifyError && error.status === 403) topForbidden = error;
+          throw error;
+        })]);
+      }
+      return tracks.map((t) => ({
+        ...t,
+        topRanks: Object.fromEntries(top.flatMap(([range, ranks]) => (ranks.has(t.uri) ? [[range, ranks.get(t.uri)!]] : []))),
+      }));
+    },
+
     async enrich(tracks, rules) {
       const { genre, ranges } = ruleNeeds(rules);
       let result = tracks;
       if (ranges.length) {
-        const top: [TopRange, Set<string>][] = [];
+        const top: [TopRange, Map<string, number>][] = [];
         for (const range of ranges) top.push([range, await topTracks(range)]);
         result = result.map((t) => ({ ...t, topRanges: top.filter(([, uris]) => uris.has(t.uri)).map(([range]) => range) }));
       }

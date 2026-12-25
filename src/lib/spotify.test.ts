@@ -272,6 +272,18 @@ describe('data for genre and top tracks rules', () => {
     await expect(provider.enrich!(tracks, [rule('topTracks', 'long_term')])).rejects.toThrow('vuelve a conectar Spotify');
   });
 
+  it('ranks tracks in every period and stops asking once the permission is missing', async () => {
+    const { calls, provider } = fake((url) => ({ items: url.includes('long_term') ? [raw('x'), raw('a')] : [raw('b')] }));
+    expect((await provider.withTopRanks!(tracks)).map((t) => t.topRanks)).toEqual([{ long_term: 2 }, { short_term: 1, medium_term: 1 }]);
+    await provider.withTopRanks!(tracks);
+    expect(calls).toHaveLength(3);
+
+    const denied = fake(() => new Response('{}', { status: 403 }));
+    await expect(denied.provider.withTopRanks!(tracks)).rejects.toThrow('user-top-read');
+    await expect(denied.provider.withTopRanks!(tracks)).rejects.toThrow('user-top-read');
+    expect(denied.calls).toHaveLength(1);
+  });
+
   it('writes nothing when the genres cannot be looked up', async () => {
     const { calls, provider } = fake((url) =>
       url.startsWith('/me/tracks') ? { total: 0, items: [], next: null } : { items: [], next: null });

@@ -650,6 +650,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
               {shown && shown.id === shownId ? (
                 <TrackTable
                   tracks={shown.tracks}
+                  provider={provider}
                   withPopularity={mode === 'demo'}
                   withAdded={!selected}
                   onRemoveTrack={source && mode === 'demo' ? (track) => removeTrack(source.id, track) : undefined}

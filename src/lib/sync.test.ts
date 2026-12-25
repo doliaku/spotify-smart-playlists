@@ -243,6 +243,7 @@ describe('demo genres and top tracks', () => {
     expect(tracks.every((t) => t.genres!.length > 0)).toBe(true);
     for (const range of ['short_term', 'medium_term', 'long_term'] as const) {
       expect(tracks.some((t) => t.topRanges!.includes(range))).toBe(true);
+      expect(tracks.some((t) => t.topRanks![range] === 1)).toBe(true);
     }
   });
 });
