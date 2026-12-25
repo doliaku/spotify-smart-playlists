@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { completeLogin, getAccessToken, getTokens, isValidClientId, logout, startLogin } from './auth';
+import { clearTokens, completeLogin, getAccessToken, getSession, getTokens, isValidClientId, logout, startLogin } from './auth';
 
 const clientId = '0123456789abcdef0123456789abcdef';
 const pending = { clientId, state: 'expected', verifier: 'test-verifier' };
@@ -132,6 +132,46 @@ const signIn = (name: string) =>
     'ssp.tokens',
     JSON.stringify({ userId: name, sessionKey: name }),
   );
+
+describe('logout', () => {
+  it('disconnects a server session even after browser credentials were rejected', async () => {
+    signIn('rejected');
+    clearTokens();
+    expect(getTokens()).toBeNull();
+    expect(getSession()).toBe('');
+    await expect(getAccessToken()).rejects.toMatchObject({ code: 'auth_expired' });
+    expect(fetcher).not.toHaveBeenCalled();
+
+    fetcher.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await logout();
+    expect(fetcher).toHaveBeenCalledWith('/api/auth/session', expect.objectContaining({
+      method: 'DELETE', headers: { Authorization: 'Bearer rejected' },
+    }));
+    expect(localStorage.getItem(tokenKey)).toBeNull();
+  });
+
+  it('allows retrying a failed disconnect without removing a replacement session', async () => {
+    signIn('rejected');
+    clearTokens();
+    fetcher.mockRejectedValueOnce(new Error('offline'));
+    await expect(logout()).rejects.toMatchObject({ code: 'network' });
+
+    fetcher.mockImplementationOnce(async () => {
+      signIn('replacement');
+      return new Response(null, { status: 204 });
+    });
+    await logout();
+    expect(fetcher).toHaveBeenLastCalledWith('/api/auth/session', expect.objectContaining({
+      method: 'DELETE', headers: { Authorization: 'Bearer rejected' },
+    }));
+    expect(getSession()).toBe('replacement');
+  });
+
+  it('does not send a disconnect when no server session exists', async () => {
+    await logout();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+});
 
 async function pendingRefresh() {
   let answer!: (response: Response) => void;

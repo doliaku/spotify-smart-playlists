@@ -25,6 +25,7 @@ interface Tokens {
 interface Session {
   userId: string;
   sessionKey: string;
+  rejected?: true;
 }
 
 export interface SpotifyState extends ModeData {
@@ -47,12 +48,23 @@ const base64Url = (bytes: Uint8Array) =>
 
 const randomString = () => base64Url(crypto.getRandomValues(new Uint8Array(48)));
 
-export function getTokens(): Tokens | Session | null {
+function readTokens(): Tokens | Session | null {
   try {
-    return JSON.parse(localStorage.getItem(TOKENS_KEY) ?? 'null');
+    const saved = JSON.parse(localStorage.getItem(TOKENS_KEY) ?? 'null');
+    return saved && typeof saved === 'object' ? saved : null;
   } catch {
     return null;
   }
+}
+
+export function getTokens(): Tokens | Session | null {
+  const saved = readTokens();
+  return saved && 'sessionKey' in saved && saved.rejected ? null : saved;
+}
+
+export function hasRejectedSession() {
+  const saved = readTokens();
+  return Boolean(saved && 'sessionKey' in saved && saved.rejected);
 }
 
 export function getSession() {
@@ -60,7 +72,14 @@ export function getSession() {
   return !saved ? '' : 'sessionKey' in saved ? saved.sessionKey : saved.session ?? saved.refreshToken;
 }
 
-export const clearTokens = () => localStorage.removeItem(TOKENS_KEY);
+export function clearTokens() {
+  const saved = readTokens();
+  if (saved && 'sessionKey' in saved) {
+    localStorage.setItem(TOKENS_KEY, JSON.stringify({ ...saved, rejected: true }));
+  } else {
+    localStorage.removeItem(TOKENS_KEY);
+  }
+}
 
 export const isValidClientId = (id: string): boolean => /^[0-9a-f]{32}$/i.test(id.trim());
 export const invalidClientIdMessage =
@@ -123,7 +142,7 @@ async function ensureSession(expected: string) {
 }
 
 export async function logout() {
-  const saved = getTokens();
+  const saved = readTokens();
   const expected = getSession();
   if (saved && 'sessionKey' in saved) {
     try {
@@ -131,6 +150,11 @@ export async function logout() {
     } catch (error) {
       if (!(error instanceof SpotifyError && error.status === 401)) throw error;
     }
+    const current = readTokens();
+    if (current && 'sessionKey' in current && current.sessionKey === saved.sessionKey) {
+      localStorage.removeItem(TOKENS_KEY);
+    }
+    return;
   }
   if (getSession() === expected) localStorage.removeItem(TOKENS_KEY);
 }

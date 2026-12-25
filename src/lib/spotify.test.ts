@@ -104,8 +104,12 @@ describe('Spotify provider', () => {
   });
 
   it.each(['auth_expired', 'invalid_client', null] as const)('clears tokens after an auth refresh error (%s) or a second 401', async (refreshError) => {
-    const storage = new Map([['ssp.tokens', 'session']]);
-    vi.stubGlobal('localStorage', { removeItem: (key: string) => storage.delete(key) });
+    const storage = new Map([['ssp.tokens', JSON.stringify({ sessionKey: 'session', userId: 'user' })]]);
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    });
     const getToken = vi.fn(async (force?: boolean) => {
       if (force && refreshError) throw new SpotifyError(refreshError, 'Spotify rechazó la sesión.');
       return 'token';
@@ -113,7 +117,7 @@ describe('Spotify provider', () => {
     const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => new Response(null, { status: 401 }));
     const provider = createSpotifyProvider(getToken, fetcher);
     await expect(provider.getUser()).rejects.toMatchObject({ code: refreshError ?? 'auth_expired', ...(refreshError === 'invalid_client' ? {} : { status: 401 }) });
-    expect(storage.has('ssp.tokens')).toBe(false);
+    expect(JSON.parse(storage.get('ssp.tokens')!)).toMatchObject({ rejected: true, sessionKey: 'session' });
     expect(getToken.mock.calls).toEqual([[false], [true, 'token']]);
     expect(fetcher).toHaveBeenCalledTimes(refreshError ? 1 : 2);
   });

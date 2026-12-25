@@ -6,7 +6,7 @@ import { Sidebar, type Selection } from './components/Sidebar';
 import { SyncLog } from './components/SyncLog';
 import { TrackTable } from './components/TrackTable';
 import {
-  clearTokens, connectSpotify, getAccessToken, getSession, getSpotifyState, getTokens, isValidClientId, logout, startLogin,
+  clearTokens, connectSpotify, getAccessToken, getSession, getSpotifyState, getTokens, hasRejectedSession, isValidClientId, logout, startLogin,
   syncSpotifyLists, updateSpotifyLists,
   type SpotifyDefinition, type SpotifyState,
 } from './lib/auth';
@@ -32,8 +32,18 @@ const readData = (key: string) => load<ModeData>(key, key === 'data.demo' ? crea
 const asError = (error: unknown) => (error instanceof Error ? error : new Error(String(error)));
 const codeOf = (error: Error | null) => (error instanceof SpotifyError ? error.code : undefined);
 
+export async function finishSpotifySave(
+  sync: () => Promise<boolean> | undefined,
+  isCurrentEditor: () => boolean,
+  finish: () => void,
+) {
+  if (await sync() && isCurrentEditor()) finish();
+}
+
 export default function App({ loginError }: { loginError: Error | null }) {
-  const [mode, setMode] = useState<Mode>(() => (getTokens() && load('mode', () => 'demo') === 'spotify' ? 'spotify' : 'demo'));
+  const [mode, setMode] = useState<Mode>(() =>
+    (getTokens() || hasRejectedSession()) && load('mode', () => 'demo') === 'spotify' ? 'spotify' : 'demo',
+  );
   const [session, setSession] = useState(getSession);
   const [spotifyState, setSpotifyState] = useState<SpotifyState | null>(null);
   const [error, setError] = useState('');
@@ -44,7 +54,15 @@ export default function App({ loginError }: { loginError: Error | null }) {
   const recovery = useRef({ expired: false, until: 0 });
   const [connecting, setConnecting] = useState(false);
   const [adding, setAdding] = useState(false);
-  const [editing, setEditing] = useState<SmartPlaylist | 'new' | null>(null);
+  const [editor, setEditor] = useState<{ draft: SmartPlaylist | 'new' } | null>(null);
+  const currentEditor = useRef(editor);
+  const editing = editor?.draft ?? null;
+  const [savingSpotify, setSavingSpotify] = useState(false);
+  const savingEditor = useRef<typeof editor>(null);
+  const setEditing = useCallback((draft: SmartPlaylist | 'new' | null) => {
+    currentEditor.current = draft === null ? null : { draft };
+    setEditor(currentEditor.current);
+  }, []);
   const [selection, setSelection] = useState<Selection>({ kind: 'smart', id: 'sample-soda-80' });
   const [playlists, setPlaylists] = useState<PlaylistInfo[]>([]);
   const [shown, setShown] = useState<{ id: string; tracks: Track[] } | null>(null);
@@ -55,7 +73,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
   const canRetryLogin = noticeCode === 'invalid_client' || noticeCode === 'auth_cancelled' || noticeCode === 'auth_state_mismatch';
   const [disconnecting, setDisconnecting] = useState(false);
   const spotifyGeneration = useRef(0);
-  const spotifyWork = useRef<Promise<void> | null>(null);
+  const spotifyWork = useRef<Promise<boolean> | null>(null);
 
   const spotify = useMemo(
     () => createSpotifyProvider(
@@ -106,24 +124,25 @@ export default function App({ loginError }: { loginError: Error | null }) {
     setError(asError(error).message);
   }, []);
 
-  const syncSpotify = useCallback((force = false, edit?: SpotifyEdit) => {
-    if (recovery.current.expired || (recovery.current.until && !edit)) return;
+  const syncSpotify = useCallback((force = false, edit?: SpotifyEdit, savingId?: string) => {
+    if (recovery.current.expired || (recovery.current.until && (!edit || savingId))) return;
     if (spotifyWork.current && !force && !edit) return;
     const generation = spotifyGeneration.current;
     const active = () => spotifyGeneration.current === generation;
     const work = (spotifyWork.current ?? Promise.resolve()).then(async () => {
-      if (!active() || recovery.current.expired || (recovery.current.until && !edit)) return;
+      if (!active() || recovery.current.expired || (recovery.current.until && (!edit || savingId))) return false;
       setSyncing(true);
       try {
         const current = await connectSpotify(session);
-        if (!active()) return;
+        if (!active()) return false;
         if (current !== session) {
           if (spotifyWork.current === work) spotifyWork.current = null;
           setSession(current);
-          return;
+          return false;
         }
         let state = await getSpotifyState(session);
-        if (!active()) return;
+        if (!active()) return false;
+        if (savingId && state.retryAfterSec) throw rateLimited(state.retryAfterSec);
         if (state.connected) {
           const legacyKey = `data.spotify.${state.user.id}`;
           const legacy = readData(legacyKey).smartPlaylists;
@@ -131,25 +150,28 @@ export default function App({ loginError }: { loginError: Error | null }) {
             state = await updateSpotifyLists(session, legacy, true);
             if (state.imported) save(legacyKey, emptyData());
           }
-          if (!active()) return;
+          if (!active()) return false;
           if (edit) state = await updateSpotifyLists(session, edit(state.smartPlaylists));
-          if (!active()) return;
+          if (!active()) return false;
           if ((force || edit) && !state.retryAfterSec && !recovery.current.until) state = await syncSpotifyLists(session, force);
         }
-        if (!active()) return;
+        if (!active()) return false;
         setSpotifyState(state);
         setLastRun(state.lastRun ? new Date(state.lastRun) : null);
         if (!state.connected) {
           if (getSession() === session) clearTokens();
           throw state.lastErrorCode === 'invalid_client' ? rejectedClient() : expiredSession();
         }
-        if (recovery.current.until > Date.now()) return;
+        if (recovery.current.until > Date.now()) return false;
         if (state.retryAfterSec) throw rateLimited(state.retryAfterSec);
         const library = await spotify.listPlaylists();
         if (active()) setPlaylists(library);
-        if (active()) setError(state.lastError ?? '');
+        const failure = state.lastError ?? state.smartPlaylists.find((list) => list.id === savingId)?.error;
+        if (active()) setError(failure ?? '');
+        return active() && !recovery.current.expired && !recovery.current.until && !failure;
       } catch (error) {
         if (active()) handleError(error);
+        return false;
       } finally {
         if (active()) setSyncing(false);
       }
@@ -157,12 +179,13 @@ export default function App({ loginError }: { loginError: Error | null }) {
       if (spotifyWork.current === work) spotifyWork.current = null;
     });
     spotifyWork.current = work;
+    return work;
   }, [session, spotify, handleError]);
 
   // An open editor belongs to the account it was opened under.
   useEffect(() => {
     if (mode === 'spotify') setEditing(null);
-  }, [mode, session]);
+  }, [mode, session, setEditing]);
 
   const running = useRef(false);
   const queued = useRef<boolean | null>(null);
@@ -350,20 +373,36 @@ export default function App({ loginError }: { loginError: Error | null }) {
       await logout();
       switchMode('demo');
     } catch (error) {
-      setError(asError(error).message);
+      if (sessionError) setNotice(asError(error));
+      else setError(asError(error).message);
     } finally {
       setDisconnecting(false);
     }
   };
 
+  const viewDemo = () => hasRejectedSession() ? void disconnectSpotify() : switchMode('demo');
+
   const saveSmart = (list: SmartPlaylist) => {
     if (!dataKey) return;
     if (mode === 'spotify') {
-      syncSpotify(false, (lists) =>
-        lists.some((s) => s.id === list.id) ? lists.map((s) => (s.id === list.id ? list : s)) : [...lists, list],
-      );
-      setSelection({ kind: 'smart', id: list.id });
-      setEditing(null);
+      if (!editor || savingEditor.current || recovery.current.expired || recovery.current.until) return;
+      savingEditor.current = editor;
+      setSavingSpotify(true);
+      void finishSpotifySave(
+        () => syncSpotify(
+          false,
+          (lists) => lists.some((s) => s.id === list.id) ? lists.map((s) => (s.id === list.id ? list : s)) : [...lists, list],
+          list.id,
+        ),
+        () => currentEditor.current === editor,
+        () => {
+          setSelection({ kind: 'smart', id: list.id });
+          setEditing(null);
+        },
+      ).finally(() => {
+        savingEditor.current = null;
+        setSavingSpotify(false);
+      });
       return;
     }
     updateData(dataKey, (d) => ({
@@ -463,7 +502,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
           </button>
         ) : (
           <>
-            <button className="btn" onClick={() => switchMode('demo')}>
+            <button className="btn" onClick={viewDemo} disabled={disconnecting}>
               Ver demo
             </button>
             <button className="btn" onClick={() => void disconnectSpotify()} disabled={disconnecting}>
@@ -495,7 +534,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
               <button className="btn-primary" onClick={() => setConnecting(true)}>
                 {noticeCode === 'invalid_client' ? 'Cambiar Client ID' : 'Reintentar conexión'}
               </button>
-              <button className="btn" onClick={() => (mode === 'demo' ? setNotice(null) : switchMode('demo'))}>
+              <button className="btn" onClick={() => (mode === 'demo' ? setNotice(null) : viewDemo())} disabled={disconnecting}>
                 Seguir en modo demo
               </button>
             </>
@@ -513,7 +552,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
           ) : (
             <button className="btn-primary" onClick={() => void reconnect()}>Volver a conectar</button>
           )}
-          <button className="btn" onClick={() => switchMode('demo')}>Usar modo demo</button>
+          <button className="btn" onClick={() => void disconnectSpotify()} disabled={disconnecting}>Usar modo demo</button>
         </div>
       )}
       {Boolean(rateLimitUntil) && (
@@ -539,18 +578,20 @@ export default function App({ loginError }: { loginError: Error | null }) {
 
         <main className="min-w-0 flex-1 overflow-auto p-4 lg:p-6">
           {editing ? (
-            <RuleBuilder
-              key={editing === 'new' ? 'new' : editing.id}
-              initial={editing === 'new' ? undefined : editing}
-              sources={sources}
-              provider={provider}
-              paused={syncPaused}
-              onLoadError={handleError}
-              revision={mode === 'demo' ? revision : 0}
-              withPopularity={mode === 'demo'}
-              onSave={saveSmart}
-              onCancel={() => setEditing(null)}
-            />
+            <fieldset disabled={savingSpotify}>
+              <RuleBuilder
+                key={editing === 'new' ? 'new' : editing.id}
+                initial={editing === 'new' ? undefined : editing}
+                sources={sources}
+                provider={provider}
+                paused={syncPaused}
+                onLoadError={handleError}
+                revision={mode === 'demo' ? revision : 0}
+                withPopularity={mode === 'demo'}
+                onSave={saveSmart}
+                onCancel={() => setEditing(null)}
+              />
+            </fieldset>
           ) : selected || source ? (
             <>
               <div className="mb-4 flex flex-wrap items-end gap-3">
@@ -610,7 +651,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
               </p>
               <div className="flex flex-wrap justify-center gap-2">
                 <button className="btn-primary" onClick={() => void sync(true)} disabled={syncing || syncPaused}>Volver a verificar</button>
-                <button className="btn" onClick={() => switchMode('demo')}>Probar modo demo</button>
+                <button className="btn" onClick={viewDemo} disabled={disconnecting}>Probar modo demo</button>
               </div>
             </div>
           ) : (
