@@ -88,7 +88,7 @@ describe('syncAll', () => {
     expect(library().playlists).toHaveLength(count);
   });
 
-  it.each(['rate_limited', 'auth_expired'] as const)('aborts the remaining playlists on %s', async (code) => {
+  it.each(['rate_limited', 'auth_expired', 'invalid_client'] as const)('aborts the remaining playlists on %s', async (code) => {
     const { provider, lists, run, log } = setup();
     const error = new SpotifyError(code, 'Spotify no está disponible.');
     const getTracks = vi.spyOn(provider, 'getTracks').mockRejectedValueOnce(error);

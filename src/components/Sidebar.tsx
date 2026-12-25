@@ -6,7 +6,7 @@ export type Selection = { kind: 'source' | 'smart'; id: string };
 interface Props {
   sources: PlaylistInfo[];
   smart: SmartPlaylist[];
-  selection: Selection;
+  selection: Selection | null;
   canCreate: boolean;
   onSelect(selection: Selection): void;
   onNew(): void;
@@ -17,7 +17,7 @@ export function Sidebar({ sources, smart, selection, canCreate, onSelect, onNew 
     <li key={id}>
       <button
         className={`flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm ${
-          selection.kind === kind && selection.id === id ? 'bg-accent/20 text-white' : 'hover:bg-raised'
+          selection?.kind === kind && selection.id === id ? 'bg-accent/20 text-white' : 'hover:bg-raised'
         }`}
         onClick={() => onSelect({ kind, id })}
       >

@@ -76,6 +76,7 @@ export function createSpotifyProvider(
           throw error;
         }
         invalidateSession();
+        if (error.code === 'invalid_client') throw error;
         throw expiredSession(401);
       });
       response = await send(token);

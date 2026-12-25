@@ -95,7 +95,7 @@ export async function syncAll(
     try {
       await syncOne(provider, list, playlists, hooks, force);
     } catch (error) {
-      if (error instanceof SpotifyError && (error.code === 'rate_limited' || error.code === 'auth_expired')) throw error;
+      if (error instanceof SpotifyError && (error.code === 'rate_limited' || error.code === 'auth_expired' || error.code === 'invalid_client')) throw error;
       const message = error instanceof Error ? error.message : String(error);
       if (message !== list.error) hooks.log({ playlistName: list.name, kind: 'error', message });
       hooks.patch(list.id, { error: message });

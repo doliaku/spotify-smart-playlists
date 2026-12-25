@@ -107,7 +107,7 @@ describe('Spotify provider', () => {
     });
     const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => new Response(null, { status: 401 }));
     const provider = createSpotifyProvider(getToken, fetcher);
-    await expect(provider.getUser()).rejects.toMatchObject({ code: 'auth_expired', status: 401 });
+    await expect(provider.getUser()).rejects.toMatchObject({ code: refreshError ?? 'auth_expired', ...(refreshError === 'invalid_client' ? {} : { status: 401 }) });
     expect(storage.has('ssp.tokens')).toBe(false);
     expect(getToken.mock.calls).toEqual([[false], [true]]);
     expect(fetcher).toHaveBeenCalledTimes(refreshError ? 1 : 2);

@@ -117,6 +117,12 @@ describe('getAccessToken', () => {
     await expect(getAccessToken()).rejects.toMatchObject({ code: 'auth_expired', status });
     expect(getTokens()).toBeNull();
   });
+
+  it('clears the session and preserves invalid_client when a refresh returns HTTP 400', async () => {
+    fetcher.mockResolvedValue(Response.json({ error: 'invalid_client' }, { status: 400 }));
+    await expect(getAccessToken()).rejects.toMatchObject({ code: 'invalid_client', status: 400 });
+    expect(getTokens()).toBeNull();
+  });
 });
 
 const signIn = (name: string) =>

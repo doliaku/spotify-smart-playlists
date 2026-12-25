@@ -77,7 +77,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
 
   const handleError = useCallback((error: unknown) => {
     if (error instanceof SpotifyError) {
-      if (error.code === 'auth_expired') {
+      if (error.code === 'auth_expired' || error.code === 'invalid_client') {
         recovery.current = { expired: true, until: 0 };
         setRateLimitUntil(0);
         setSessionError(error);
@@ -399,7 +399,11 @@ export default function App({ loginError }: { loginError: Error | null }) {
       {sessionError && (
         <div className="flex flex-wrap items-center gap-3 border-b border-red-900 bg-red-950 px-4 py-2 text-sm text-red-200">
           <span role="alert" className="flex-1">{sessionError.message}</span>
-          <button className="btn-primary" onClick={() => void reconnect()}>Volver a conectar</button>
+          {sessionError.code === 'invalid_client' ? (
+            <button className="btn-primary" onClick={() => setConnecting(true)}>Cambiar Client ID</button>
+          ) : (
+            <button className="btn-primary" onClick={() => void reconnect()}>Volver a conectar</button>
+          )}
           <button className="btn" onClick={() => switchMode('demo')}>Usar modo demo</button>
         </div>
       )}
@@ -418,7 +422,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
         <Sidebar
           sources={sources}
           smart={smart}
-          selection={selected ? { kind: 'smart', id: selected.id } : selection}
+          selection={editing === 'new' ? null : selected ? { kind: 'smart', id: selected.id } : selection}
           onSelect={(next) => (setSelection(next), setEditing(null))}
           onNew={() => setEditing('new')}
           canCreate={dataKey !== null && sources.length > 0 && !emptyLibrary && !sessionError}
@@ -518,7 +522,8 @@ export default function App({ loginError }: { loginError: Error | null }) {
         <AddTrackModal
           library={readDemoLibrary()}
           smart={smart}
-          initialPlaylistId={source && !source.id.startsWith('demo-smart-') ? source.id : undefined}
+          initialPlaylistId={source?.id ?? (!editing ? selected?.sourceId : undefined)}
+          preferredSmartId={!editing ? selected?.id : undefined}
           onAdd={addTrack}
           onClose={() => setAdding(false)}
         />

@@ -86,12 +86,13 @@ async function requestTokens(
     return current;
   }
   if (!response.ok) {
+    if (data?.error === 'invalid_client') {
+      if (body.grant_type === 'refresh_token') clearTokens();
+      throw new SpotifyError('invalid_client', 'El Client ID no fue reconocido por Spotify. Revisalo en tu Spotify Developer Dashboard y volvé a intentar.', undefined, response.status);
+    }
     if (body.grant_type === 'refresh_token' && (data?.error === 'invalid_grant' || [400, 401].includes(response.status))) {
       clearTokens();
       throw expiredSession(response.status);
-    }
-    if (data?.error === 'invalid_client') {
-      throw new SpotifyError('invalid_client', 'El Client ID no fue reconocido por Spotify. Revisalo en tu Spotify Developer Dashboard y volvé a intentar.', undefined, response.status);
     }
     if (response.status === 429) {
       const seconds = retryAfterSeconds(response.headers.get('Retry-After'));
