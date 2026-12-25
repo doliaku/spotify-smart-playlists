@@ -15,8 +15,6 @@ export interface Track {
   genres?: string[];
   /** The "top tracks" periods the track belongs to. */
   topRanges?: TopRange[];
-  /** Position (1 to 50) in each period's top tracks. */
-  topRanks?: Partial<Record<TopRange, number>>;
 }
 
 export type TextField = 'artist' | 'genre' | 'title' | 'album';
@@ -114,7 +112,6 @@ export interface MusicProvider {
   /** Adds the data some rules need and that doesn't come with the tracks. */
   enrich?(tracks: Track[], rules: RuleNode[]): Promise<Track[]>;
   withGenres?(tracks: Track[]): Promise<Track[]>;
-  withTopRanks?(tracks: Track[]): Promise<Track[]>;
   createPlaylist(name: string): Promise<PlaylistInfo>;
   renamePlaylist(id: string, name: string): Promise<void>;
   writePlaylist(id: string, plan: WritePlan, desired: Track[]): Promise<void>;

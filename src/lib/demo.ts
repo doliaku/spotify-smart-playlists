@@ -103,9 +103,6 @@ export function demoTracks(library: DemoLibrary, playlistId: string): Track[] {
       ...track,
       genres: [...new Set(track.artists.flatMap((artist) => DEMO_GENRES[artist] ?? []))],
       topRanges: (Object.keys(DEMO_TOP) as TopRange[]).filter((range) => DEMO_TOP[range].includes(id)),
-      topRanks: Object.fromEntries(
-        Object.entries(DEMO_TOP).flatMap(([range, top]) => (top.includes(id) ? [[range, top.indexOf(id) + 1]] : [])),
-      ),
       addedAt: playlist.added?.[id] ?? null,
     };
   });
