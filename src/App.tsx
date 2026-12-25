@@ -1,0 +1,394 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AddTrackModal } from './components/AddTrackModal';
+import { ConnectModal } from './components/ConnectModal';
+import { RuleBuilder } from './components/RuleBuilder';
+import { Sidebar, type Selection } from './components/Sidebar';
+import { SyncLog } from './components/SyncLog';
+import { TrackTable } from './components/TrackTable';
+import { getAccessToken, getSession, getTokens, logout } from './lib/auth';
+import { addToDemoPlaylist, createDemoData, createDemoLibrary, createDemoProvider, type DemoLibrary } from './lib/demo';
+import { describeCriteria } from './lib/labels';
+import { createSpotifyProvider } from './lib/spotify';
+import { load, save } from './lib/storage';
+import { syncAll, type SyncHooks } from './lib/sync';
+import type { ModeData, PlaylistInfo, SmartPlaylist, Track } from './lib/types';
+
+const POLL_MS = 30_000;
+const LOG_LIMIT = 100;
+
+type Mode = 'demo' | 'spotify';
+
+const readDemoLibrary = () => load<DemoLibrary>('demo.library', createDemoLibrary);
+const emptyData = (): ModeData => ({ smartPlaylists: [], log: [] });
+const readData = (key: string) => load<ModeData>(key, key === 'data.demo' ? createDemoData : emptyData);
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+export default function App({ loginError }: { loginError: string }) {
+  const [mode, setMode] = useState<Mode>(() => (getTokens() && load('mode', () => 'demo') === 'spotify' ? 'spotify' : 'demo'));
+  const [session, setSession] = useState(getSession);
+  const [account, setUser] = useState<{ session: string; id: string; name: string } | null>(null);
+  const user = account?.session === session ? account : null;
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState(loginError);
+  const [connecting, setConnecting] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<SmartPlaylist | 'new' | null>(null);
+  const [selection, setSelection] = useState<Selection>({ kind: 'smart', id: 'sample-soda-80' });
+  const [playlists, setPlaylists] = useState<PlaylistInfo[]>([]);
+  const [revision, setRevision] = useState(0);
+  const [syncing, setSyncing] = useState(false);
+  const [lastRun, setLastRun] = useState<Date | null>(null);
+  const [userAttempt, setUserAttempt] = useState(0);
+
+  const spotify = useMemo(
+    () => createSpotifyProvider((forceRefresh) => getAccessToken(forceRefresh, session)),
+    [mode, session],
+  );
+  const demo = useMemo(
+    () => createDemoProvider(readDemoLibrary, (library) => save('demo.library', library)),
+    [],
+  );
+  const provider = mode === 'demo' ? demo : spotify;
+  /** Smart playlists are stored per Spotify account; null until we know which one is signed in. */
+  const dataKey = mode === 'demo' ? 'data.demo' : user ? `data.spotify.${user.id}` : null;
+  const data = useMemo(() => (dataKey ? readData(dataKey) : emptyData()), [dataKey, revision]);
+  const refresh = () => setRevision((r) => r + 1);
+
+  const updateData = useCallback((key: string, change: (data: ModeData) => ModeData) => {
+    save(key, change(readData(key)));
+    setRevision((r) => r + 1);
+  }, []);
+
+  useEffect(() => {
+    if (mode !== 'spotify') return;
+    let cancelled = false;
+    spotify.getUser().then(
+      (me) => !cancelled && (setUser({ session, ...me }), setError('')),
+      (e) => !cancelled && setError(messageOf(e)),
+    );
+    return () => void (cancelled = true);
+  }, [mode, spotify, userAttempt]);
+
+  // An open editor belongs to the account it was opened under.
+  useEffect(() => {
+    if (mode === 'spotify') setEditing(null);
+  }, [mode, session]);
+
+  const running = useRef(false);
+  const queued = useRef<boolean | null>(null);
+
+  const sync = useCallback(
+    async (force = false) => {
+      if (!dataKey) {
+        // The account lookup failed or is still in flight: ask again.
+        setUserAttempt((n) => n + 1);
+        return;
+      }
+      if (running.current) {
+        queued.current = force || (queued.current ?? false);
+        return;
+      }
+      running.current = true;
+      setSyncing(true);
+      const hooks: SyncHooks = {
+        patch: (id, patch) =>
+          updateData(dataKey, (d) => ({
+            ...d,
+            smartPlaylists: d.smartPlaylists.map((s) => (s.id === id ? { ...s, ...patch } : s)),
+          })),
+        log: (entry) =>
+          updateData(dataKey, (d) => ({
+            ...d,
+            log: [{ ...entry, id: crypto.randomUUID(), at: new Date().toISOString() }, ...d.log].slice(0, LOG_LIMIT),
+          })),
+      };
+      const run = async () => {
+        setPlaylists(await syncAll(provider, readData(dataKey).smartPlaylists, hooks, force));
+        // Includes playlists created during this run.
+        setPlaylists(await provider.listPlaylists());
+      };
+      try {
+        // The lock stops two open tabs from creating the same playlist twice.
+        if (navigator.locks) await navigator.locks.request('ssp-sync', run);
+        else await run();
+        setError('');
+        setLastRun(new Date());
+      } catch (e) {
+        setError(messageOf(e));
+      } finally {
+        running.current = false;
+        setSyncing(false);
+        setRevision((r) => r + 1);
+        const next = queued.current;
+        queued.current = null;
+        if (next !== null) void latestSync.current(next);
+      }
+    },
+    [dataKey, provider, updateData],
+  );
+
+  const latestSync = useRef(sync);
+  latestSync.current = sync;
+
+  useEffect(() => {
+    setPlaylists([]);
+    void latestSync.current();
+    const timer = setInterval(() => void latestSync.current(), POLL_MS);
+    const onStorage = () => {
+      // Another tab may have connected a different account or disconnected.
+      setSession(getSession());
+      setRevision((r) => r + 1);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [dataKey]);
+
+  const smart = data.smartPlaylists;
+  const selected = selection.kind === 'smart' ? smart.find((s) => s.id === selection.id) ?? smart[0] : undefined;
+  const source = selection.kind === 'source' ? playlists.find((p) => p.id === selection.id) : undefined;
+  const managed = new Set(smart.map((s) => s.targetId));
+  const sources = playlists.filter((p) => !managed.has(p.id) && !p.id.startsWith('demo-smart-'));
+  const shownId = selected ? selected.targetId : source?.id;
+
+  const [shown, setShown] = useState<{ id: string; tracks: Track[] } | null>(null);
+  useEffect(() => {
+    if (!shownId || syncing || !playlists.some((p) => p.id === shownId)) return;
+    let cancelled = false;
+    provider.getTracks(shownId).then(
+      (tracks) => !cancelled && setShown({ id: shownId, tracks }),
+      (e) => !cancelled && setError(messageOf(e)),
+    );
+    return () => void (cancelled = true);
+  }, [shownId, provider, revision, syncing, playlists]);
+
+  const switchMode = (next: Mode) => {
+    save('mode', next);
+    setMode(next);
+    setSession(getSession());
+    setUser(null);
+    setError('');
+    setEditing(null);
+    setSelection({ kind: 'smart', id: '' });
+    setLastRun(null);
+  };
+
+  const saveSmart = (list: SmartPlaylist) => {
+    if (!dataKey) return;
+    updateData(dataKey, (d) => ({
+      ...d,
+      smartPlaylists: d.smartPlaylists.some((s) => s.id === list.id)
+        ? d.smartPlaylists.map((s) =>
+            // Sync fields may have changed while the editor was open.
+            s.id === list.id
+              ? { ...s, name: list.name, sourceId: list.sourceId, match: list.match, rules: list.rules, sort: list.sort, limit: list.limit, error: undefined }
+              : s,
+          )
+        : [...d.smartPlaylists, list],
+    }));
+    setSelection({ kind: 'smart', id: list.id });
+    setEditing(null);
+    void latestSync.current();
+  };
+
+  const removeSmart = (list: SmartPlaylist) => {
+    const keep = mode === 'spotify' ? ' La playlist ya creada en Spotify no se borra; solo deja de actualizarse.' : '';
+    if (!dataKey || !window.confirm(`¿Eliminar la playlist inteligente “${list.name}”?${keep}`)) return;
+    updateData(dataKey, (d) => ({ ...d, smartPlaylists: d.smartPlaylists.filter((s) => s.id !== list.id) }));
+    if (mode === 'demo' && list.targetId) {
+      const library = readDemoLibrary();
+      save('demo.library', { ...library, playlists: library.playlists.filter((p) => p.id !== list.targetId) });
+      void latestSync.current();
+    }
+  };
+
+  const recreate = (list: SmartPlaylist) => {
+    if (!dataKey) return;
+    updateData(dataKey, (d) => ({
+      ...d,
+      smartPlaylists: d.smartPlaylists.map((s) => (s.id === list.id ? { ...s, targetId: undefined, error: undefined } : s)),
+    }));
+    void latestSync.current();
+  };
+
+  const addTrack = (playlistId: string, track: Track) => {
+    save('demo.library', addToDemoPlaylist(readDemoLibrary(), playlistId, track));
+    setAdding(false);
+    refresh();
+    void latestSync.current();
+  };
+
+  const resetDemo = () => {
+    if (!window.confirm('¿Volver los datos de demostración al estado inicial?')) return;
+    save('demo.library', createDemoLibrary());
+    save('data.demo', createDemoData());
+    setEditing(null);
+    setSelection({ kind: 'smart', id: 'sample-soda-80' });
+    refresh();
+    void latestSync.current();
+  };
+
+  const sourceName = (id: string) => playlists.find((p) => p.id === id)?.name ?? '…';
+
+  return (
+    <div className="flex min-h-screen flex-col lg:h-screen">
+      <header className="flex flex-wrap items-center gap-3 border-b border-line bg-gradient-to-b from-raised to-panel px-4 py-3">
+        <h1 className="text-lg font-bold tracking-tight">
+          <span className="text-accent">♫</span> Playlists inteligentes
+        </h1>
+        <div
+          className="mx-auto min-w-60 rounded-lg border border-line bg-[#0f1612] px-6 py-1 text-center font-mono text-xs text-emerald-200/80 shadow-inner"
+          role="status"
+        >
+          <div>{mode === 'demo' ? 'MODO DEMO' : user ? `SPOTIFY · ${user.name}` : 'CONECTANDO…'}</div>
+          <div>{syncing ? 'Sincronizando…' : lastRun ? `Sincronizado ${lastRun.toLocaleTimeString('es')} · cada 30 s` : 'Sin sincronizar'}</div>
+        </div>
+        <button className="btn" onClick={() => void sync(true)} disabled={syncing}>
+          ⟳ Sincronizar ahora
+        </button>
+        {mode === 'demo' ? (
+          <button className="btn-primary" onClick={() => (getTokens() ? switchMode('spotify') : setConnecting(true))}>
+            Conectar con Spotify
+          </button>
+        ) : (
+          <>
+            <button className="btn" onClick={() => switchMode('demo')}>
+              Ver demo
+            </button>
+            <button className="btn" onClick={() => (logout(), switchMode('demo'))}>
+              Desconectar
+            </button>
+          </>
+        )}
+      </header>
+
+      {mode === 'demo' && (
+        <div className="flex flex-wrap items-center gap-3 border-b border-line bg-accent/10 px-4 py-2 text-sm">
+          <span className="min-w-60 flex-1">
+            Estás probando con datos de ejemplo. Agrega un tema a una lista origen y mira cómo las playlists inteligentes se
+            actualizan solas.
+          </span>
+          <button className="btn-primary" onClick={() => setAdding(true)}>
+            + Agregar tema a la lista origen
+          </button>
+          <button className="btn" onClick={resetDemo}>
+            Reiniciar demo
+          </button>
+        </div>
+      )}
+      {notice && (
+        <div role="alert" className="flex items-center gap-3 border-b border-red-900 bg-red-950 px-4 py-2 text-sm text-red-200">
+          <span className="flex-1">{notice}</span>
+          <button className="btn" onClick={() => setNotice('')}>
+            Cerrar
+          </button>
+        </div>
+      )}
+      {error && (
+        <div role="alert" className="border-b border-red-900 bg-red-950 px-4 py-2 text-sm text-red-200">
+          {error}
+        </div>
+      )}
+
+      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+        <Sidebar
+          sources={sources}
+          smart={smart}
+          selection={selected ? { kind: 'smart', id: selected.id } : selection}
+          onSelect={(next) => (setSelection(next), setEditing(null))}
+          onNew={() => setEditing('new')}
+          canCreate={dataKey !== null && sources.length > 0}
+        />
+
+        <main className="min-w-0 flex-1 overflow-auto p-4 lg:p-6">
+          {editing ? (
+            <RuleBuilder
+              key={editing === 'new' ? 'new' : editing.id}
+              initial={editing === 'new' ? undefined : editing}
+              sources={sources}
+              provider={provider}
+              withPopularity={mode === 'demo'}
+              onSave={saveSmart}
+              onCancel={() => setEditing(null)}
+            />
+          ) : selected || source ? (
+            <>
+              <div className="mb-4 flex flex-wrap items-end gap-3">
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs uppercase tracking-widest text-neutral-500">
+                    {selected ? '⚙ Playlist inteligente' : 'Lista origen'}
+                  </p>
+                  <h2 className="text-2xl font-bold">{selected?.name ?? source!.name}</h2>
+                  {selected && (
+                    <p className="mt-1 text-sm text-neutral-400">
+                      Desde <b>{sourceName(selected.sourceId)}</b> · {describeCriteria(selected)}
+                    </p>
+                  )}
+                </div>
+                {selected && (
+                  <>
+                    <button className="btn" onClick={() => setEditing(selected)}>
+                      Editar reglas
+                    </button>
+                    <button className="btn" onClick={() => removeSmart(selected)}>
+                      Eliminar
+                    </button>
+                  </>
+                )}
+                {source && mode === 'demo' && (
+                  <button className="btn" onClick={() => setAdding(true)}>
+                    + Agregar tema
+                  </button>
+                )}
+              </div>
+              {selected?.error && (
+                <div className="mb-3 flex flex-wrap items-center gap-3 rounded-md border border-red-900 bg-red-950/60 px-3 py-2 text-sm text-red-200">
+                  <span className="flex-1">{selected.error}</span>
+                  {selected.targetId && !playlists.some((p) => p.id === selected.targetId) && (
+                    <button className="btn" onClick={() => recreate(selected)}>
+                      Volver a crear
+                    </button>
+                  )}
+                </div>
+              )}
+              {shown && shown.id === shownId ? (
+                <TrackTable tracks={shown.tracks} withPopularity={mode === 'demo'} />
+              ) : (
+                <p className="text-sm text-neutral-500">{selected?.error ? '' : 'Cargando temas…'}</p>
+              )}
+            </>
+          ) : (
+            <div className="mx-auto mt-16 max-w-md text-center text-neutral-400">
+              <p className="mb-4">
+                {dataKey
+                  ? 'Todavía no tienes playlists inteligentes. Elige una lista origen y define tus reglas.'
+                  : 'Conectando con tu cuenta…'}
+              </p>
+              {dataKey && (
+                <button className="btn-primary" onClick={() => setEditing('new')} disabled={sources.length === 0}>
+                  Nueva playlist inteligente
+                </button>
+              )}
+            </div>
+          )}
+        </main>
+
+        <SyncLog entries={data.log} />
+      </div>
+
+      {connecting && <ConnectModal onClose={() => setConnecting(false)} />}
+      {adding && (
+        <AddTrackModal
+          library={readDemoLibrary()}
+          smart={smart}
+          initialPlaylistId={source && !source.id.startsWith('demo-smart-') ? source.id : undefined}
+          onAdd={addTrack}
+          onClose={() => setAdding(false)}
+        />
+      )}
+    </div>
+  );
+}
