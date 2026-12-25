@@ -13,12 +13,12 @@ export function Modal({ title, onClose, children }: { title: string; onClose(): 
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="max-h-full w-full max-w-lg overflow-y-auto rounded-xl border border-line bg-panel p-5 shadow-2xl"
+        className="max-h-full w-full max-w-lg overflow-y-auto rounded-xl border border-line bg-panel p-5 shadow-2xl max-lg:overscroll-contain"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="mb-4 flex items-center justify-between">
+        <div className="mb-4 flex items-center justify-between max-lg:gap-3">
           <h2 className="text-lg font-bold">{title}</h2>
-          <button className="btn" onClick={onClose} aria-label="Cerrar">
+          <button className="btn shrink-0" onClick={onClose} aria-label="Cerrar">
             ✕
           </button>
         </div>

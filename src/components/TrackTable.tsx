@@ -11,26 +11,30 @@ export function TrackTable({ tracks, withPopularity }: { tracks: Track[]; withPo
   }
   return (
     <div className="overflow-x-auto rounded-md border border-line">
-      <table className="w-full text-left text-sm">
-        <thead className="bg-raised text-xs uppercase text-neutral-400">
-          <tr>
+      <table role="table" aria-label="Temas" className="w-full text-left text-sm max-sm:block">
+        <thead role="rowgroup" className="bg-raised text-xs uppercase text-neutral-400 max-sm:sr-only">
+          <tr role="row">
             {['#', 'Título', 'Artista', 'Álbum', 'Año', 'Duración', ...(withPopularity ? ['Popularidad'] : [])].map((h) => (
-              <th key={h} className="px-3 py-2 font-semibold">
+              <th key={h} role="columnheader" scope="col" className="px-3 py-2 font-semibold">
                 {h}
               </th>
             ))}
           </tr>
         </thead>
-        <tbody>
+        <tbody role="rowgroup" className="max-sm:block">
           {tracks.map((t, i) => (
-            <tr key={`${t.uri}-${i}`} className="odd:bg-panel hover:bg-accent/10">
-              <td className="px-3 py-1.5 text-neutral-500">{i + 1}</td>
-              <td className="px-3 py-1.5 font-medium">{t.title}</td>
-              <td className="px-3 py-1.5">{t.artists.join(', ')}</td>
-              <td className="px-3 py-1.5 text-neutral-400">{t.album}</td>
-              <td className="px-3 py-1.5">{t.year ?? '—'}</td>
-              <td className="px-3 py-1.5">{clock(t.durationMs)}</td>
-              {withPopularity && <td className="px-3 py-1.5">{t.popularity ?? '—'}</td>}
+            <tr key={`${t.uri}-${i}`} role="row" className="odd:bg-panel hover:bg-accent/10 max-sm:grid max-sm:grid-cols-[auto_minmax(0,1fr)_auto] max-sm:gap-x-3 max-sm:px-3 max-sm:py-2 max-sm:[overflow-wrap:anywhere]">
+              <td role="cell" className="text-neutral-500 max-sm:row-span-3 sm:px-3 sm:py-1.5">{i + 1}</td>
+              <td role="cell" className="font-medium max-sm:col-start-2 max-sm:row-start-1 sm:px-3 sm:py-1.5">{t.title}</td>
+              <td role="cell" className="max-sm:col-start-2 max-sm:row-start-2 sm:px-3 sm:py-1.5">{t.artists.join(', ')}</td>
+              <td role="cell" className="text-neutral-400 max-sm:col-start-2 max-sm:row-start-3 sm:px-3 sm:py-1.5">{t.album}</td>
+              <td role="cell" className="max-sm:col-start-3 max-sm:row-start-2 max-sm:text-right max-sm:text-neutral-400 sm:px-3 sm:py-1.5">{t.year ?? '—'}</td>
+              <td role="cell" className="max-sm:col-start-3 max-sm:row-start-1 max-sm:text-right sm:px-3 sm:py-1.5">{clock(t.durationMs)}</td>
+              {withPopularity && (
+                <td role="cell" className="max-sm:col-start-2 max-sm:row-start-4 max-sm:text-xs max-sm:text-neutral-400 sm:px-3 sm:py-1.5">
+                  <span aria-hidden="true" className="sm:hidden">Popularidad: </span>{t.popularity ?? '—'}
+                </td>
+              )}
             </tr>
           ))}
         </tbody>
