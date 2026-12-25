@@ -1,5 +1,22 @@
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { finishSpotifySave } from './App';
+import App, { finishSpotifySave } from './App';
+
+it.each([
+  [false, 'CONECTANDO…'],
+  [true, 'MODO DEMO'],
+])('restores the saved Spotify mode only for a usable session (rejected: %s)', (rejected, status) => {
+  const stored = new Map([
+    ['ssp.mode', JSON.stringify('spotify')],
+    ['ssp.tokens', JSON.stringify({ userId: 'test-user', sessionKey: 'test-session', rejected })],
+  ]);
+  vi.stubGlobal('localStorage', { getItem: (key: string) => stored.get(key) ?? null });
+  try {
+    expect(renderToStaticMarkup(<App loginError={null} />)).toContain(status);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 describe('saving a Spotify rule draft', () => {
   it('finishes only after the sync succeeds', async () => {

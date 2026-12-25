@@ -6,7 +6,7 @@ import { Sidebar, type Selection } from './components/Sidebar';
 import { SyncLog } from './components/SyncLog';
 import { TrackTable } from './components/TrackTable';
 import {
-  clearTokens, connectSpotify, getAccessToken, getSession, getSpotifyState, getTokens, hasRejectedSession, isValidClientId, logout, startLogin,
+  clearTokens, connectSpotify, getAccessToken, getSession, getSpotifyState, hasRejectedSession, hasSession, isValidClientId, logout, startLogin,
   syncSpotifyLists, updateSpotifyLists,
   type SpotifyDefinition, type SpotifyState,
 } from './lib/auth';
@@ -42,7 +42,7 @@ export async function finishSpotifySave(
 
 export default function App({ loginError }: { loginError: Error | null }) {
   const [mode, setMode] = useState<Mode>(() =>
-    (getTokens() || hasRejectedSession()) && load('mode', () => 'demo') === 'spotify' ? 'spotify' : 'demo',
+    hasSession() && load('mode', () => 'demo') === 'spotify' ? 'spotify' : 'demo',
   );
   const [session, setSession] = useState(getSession);
   const [spotifyState, setSpotifyState] = useState<SpotifyState | null>(null);
@@ -497,7 +497,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
           ⟳ Sincronizar ahora
         </button>
         {mode === 'demo' ? (
-          <button className="btn-primary max-sm:px-3" onClick={() => (getTokens() ? switchMode('spotify') : setConnecting(true))}>
+          <button className="btn-primary max-sm:px-3" onClick={() => (hasSession() ? switchMode('spotify') : setConnecting(true))}>
             Conectar con Spotify
           </button>
         ) : (

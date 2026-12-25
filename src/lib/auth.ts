@@ -62,6 +62,8 @@ export function getTokens(): Tokens | Session | null {
   return saved && 'sessionKey' in saved && saved.rejected ? null : saved;
 }
 
+export const hasSession = () => Boolean(getSession());
+
 export function hasRejectedSession() {
   const saved = readTokens();
   return Boolean(saved && 'sessionKey' in saved && saved.rejected);

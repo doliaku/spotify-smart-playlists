@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearTokens, completeLogin, getAccessToken, getSession, getTokens, isValidClientId, logout, startLogin } from './auth';
+import { clearTokens, completeLogin, getAccessToken, getSession, getTokens, hasSession, isValidClientId, logout, startLogin } from './auth';
 
 const clientId = '0123456789abcdef0123456789abcdef';
 const pending = { clientId, state: 'expected', verifier: 'test-verifier' };
@@ -136,7 +136,9 @@ const signIn = (name: string) =>
 describe('logout', () => {
   it('disconnects a server session even after browser credentials were rejected', async () => {
     signIn('rejected');
+    expect(hasSession()).toBe(true);
     clearTokens();
+    expect(hasSession()).toBe(false);
     expect(getTokens()).toBeNull();
     expect(getSession()).toBe('');
     await expect(getAccessToken()).rejects.toMatchObject({ code: 'auth_expired' });
@@ -168,6 +170,7 @@ describe('logout', () => {
   });
 
   it('does not send a disconnect when no server session exists', async () => {
+    expect(hasSession()).toBe(false);
     await logout();
     expect(fetcher).not.toHaveBeenCalled();
   });
