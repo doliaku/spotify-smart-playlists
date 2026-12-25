@@ -39,7 +39,6 @@ export interface SmartPlaylist extends Criteria {
   name: string;
   sourceId: string;
   targetId?: string;
-  syncedName?: string;
   lastSync?: string;
   trackCount?: number;
   error?: string;

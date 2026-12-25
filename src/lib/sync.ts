@@ -15,7 +15,7 @@ export function planSync(current: string[], desired: string[]): WritePlan {
   return { strategy: incremental ? 'incremental' : 'replace', added, removed };
 }
 
-export type SyncPatch = Partial<Pick<SmartPlaylist, 'targetId' | 'syncedName' | 'lastSync' | 'trackCount' | 'error'>>;
+export type SyncPatch = Partial<Pick<SmartPlaylist, 'targetId' | 'lastSync' | 'trackCount' | 'error'>>;
 
 export interface SyncHooks {
   /** Called as soon as there is something to persist, so a later failure can't lose a new targetId. */
@@ -44,7 +44,8 @@ async function syncOne(
   if (list.rules.length === 0 || !list.rules.every(isRuleComplete)) {
     throw new Error('Hay reglas incompletas.');
   }
-  if (list.targetId && !playlists.some((p) => p.id === list.targetId)) {
+  const target = playlists.find((p) => p.id === list.targetId);
+  if (list.targetId && !target) {
     throw new Error('La playlist destino no está en tu biblioteca. Si la borraste, usa “Volver a crear”.');
   }
 
@@ -56,12 +57,9 @@ async function syncOne(
 
   if (!targetId) {
     targetId = (await provider.createPlaylist(list.name)).id;
-    hooks.patch(list.id, { targetId, syncedName: list.name });
+    hooks.patch(list.id, { targetId });
   } else {
-    if (list.syncedName !== list.name) {
-      await provider.renamePlaylist(targetId, list.name);
-      hooks.patch(list.id, { syncedName: list.name });
-    }
+    if (target!.name !== list.name) await provider.renamePlaylist(targetId, list.name);
     current = (await provider.getTracks(targetId, force)).map((t) => t.uri);
     others = provider.otherItems?.(targetId) ?? 0;
   }

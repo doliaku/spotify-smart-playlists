@@ -84,7 +84,7 @@ describe('Spotify provider', () => {
 
   it('replaces a destination holding local files or episodes added by hand', async () => {
     const list: SmartPlaylist = {
-      id: 'l', name: 'S', sourceId: 'src', targetId: 'dst', syncedName: 'S', match: 'all', sort: 'source', limit: null,
+      id: 'l', name: 'S', sourceId: 'src', targetId: 'dst', match: 'all', sort: 'source', limit: null,
       rules: [{ id: 'r', field: 'artist', op: 'contains', value: 'Soda', value2: '' }],
     };
     const extras = [raw('local', { is_local: true }), raw('ep', { type: 'episode' })];
