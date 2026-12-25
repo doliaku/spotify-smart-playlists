@@ -71,7 +71,9 @@ export default function App({ loginError }: { loginError: string }) {
   }, [mode, spotify, userAttempt]);
 
   // An open editor belongs to the account it was opened under.
-  useEffect(() => setEditing(null), [session]);
+  useEffect(() => {
+    if (mode === 'spotify') setEditing(null);
+  }, [mode, session]);
 
   const running = useRef(false);
   const queued = useRef<boolean | null>(null);
