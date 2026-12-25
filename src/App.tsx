@@ -5,7 +5,7 @@ import { RuleBuilder } from './components/RuleBuilder';
 import { Sidebar, type Selection } from './components/Sidebar';
 import { SyncLog } from './components/SyncLog';
 import { TrackTable } from './components/TrackTable';
-import { getAccessToken, getTokens, logout } from './lib/auth';
+import { getAccessToken, getSession, getTokens, logout } from './lib/auth';
 import { addToDemoPlaylist, createDemoData, createDemoLibrary, createDemoProvider, type DemoLibrary } from './lib/demo';
 import { describeCriteria } from './lib/labels';
 import { createSpotifyProvider } from './lib/spotify';
@@ -26,7 +26,9 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 
 export default function App({ loginError }: { loginError: string }) {
   const [mode, setMode] = useState<Mode>(() => (getTokens() && load('mode', () => 'demo') === 'spotify' ? 'spotify' : 'demo'));
-  const [user, setUser] = useState<{ id: string; name: string } | null>(null);
+  const [session, setSession] = useState(getSession);
+  const [account, setUser] = useState<{ session: string; id: string; name: string } | null>(null);
+  const user = account?.session === session ? account : null;
   const [error, setError] = useState('');
   const [notice, setNotice] = useState(loginError);
   const [connecting, setConnecting] = useState(false);
@@ -39,7 +41,10 @@ export default function App({ loginError }: { loginError: string }) {
   const [lastRun, setLastRun] = useState<Date | null>(null);
   const [userAttempt, setUserAttempt] = useState(0);
 
-  const spotify = useMemo(() => createSpotifyProvider(getAccessToken), [mode]);
+  const spotify = useMemo(
+    () => createSpotifyProvider((forceRefresh) => getAccessToken(forceRefresh, session)),
+    [mode, session],
+  );
   const demo = useMemo(
     () => createDemoProvider(readDemoLibrary, (library) => save('demo.library', library)),
     [],
@@ -59,11 +64,14 @@ export default function App({ loginError }: { loginError: string }) {
     if (mode !== 'spotify') return;
     let cancelled = false;
     spotify.getUser().then(
-      (me) => !cancelled && (setUser(me), setError('')),
+      (me) => !cancelled && (setUser({ session, ...me }), setError('')),
       (e) => !cancelled && setError(messageOf(e)),
     );
     return () => void (cancelled = true);
   }, [mode, spotify, userAttempt]);
+
+  // An open editor belongs to the account it was opened under.
+  useEffect(() => setEditing(null), [session]);
 
   const running = useRef(false);
   const queued = useRef<boolean | null>(null);
@@ -125,7 +133,11 @@ export default function App({ loginError }: { loginError: string }) {
     setPlaylists([]);
     void latestSync.current();
     const timer = setInterval(() => void latestSync.current(), POLL_MS);
-    const onStorage = () => setRevision((r) => r + 1);
+    const onStorage = () => {
+      // Another tab may have connected a different account or disconnected.
+      setSession(getSession());
+      setRevision((r) => r + 1);
+    };
     window.addEventListener('storage', onStorage);
     return () => {
       clearInterval(timer);
@@ -154,6 +166,7 @@ export default function App({ loginError }: { loginError: string }) {
   const switchMode = (next: Mode) => {
     save('mode', next);
     setMode(next);
+    setSession(getSession());
     setUser(null);
     setError('');
     setEditing(null);

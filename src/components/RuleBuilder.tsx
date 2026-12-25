@@ -54,7 +54,8 @@ export function RuleBuilder({ initial, sources, provider, withPopularity, onSave
     [source, list],
   );
   const artists = useMemo(() => [...new Set(source?.tracks.flatMap((t) => t.artists))].sort(), [source]);
-  const valid = complete && list.name.trim() !== '' && sources.some((s) => s.id === list.sourceId);
+  const hasSource = sources.some((s) => s.id === list.sourceId);
+  const valid = complete && list.name.trim() !== '' && hasSource;
 
   return (
     <form
@@ -74,6 +75,11 @@ export function RuleBuilder({ initial, sources, provider, withPopularity, onSave
           <label className="flex flex-1 flex-col gap-1 text-xs text-neutral-400">
             Lista origen
             <select className="field" value={list.sourceId} onChange={(e) => change({ sourceId: e.target.value })}>
+              {!hasSource && (
+                <option value={list.sourceId} disabled>
+                  Elige una lista
+                </option>
+              )}
               {sources.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name} ({s.total})
@@ -191,13 +197,13 @@ export function RuleBuilder({ initial, sources, provider, withPopularity, onSave
         </button>
         {!valid && (
           <span className="text-sm text-neutral-400">
-            {!hasRuleValue && !list.name.trim()
-              ? 'Para guardar la playlist, escribe un nombre y completa todas las reglas.'
-              : !complete
-                ? 'Completa todas las reglas para guardarla.'
-                : !list.name.trim()
+            {!hasSource
+              ? 'Elige una lista origen para guardarla.'
+              : !hasRuleValue && !list.name.trim()
+                ? 'Para guardar la playlist, escribe un nombre y completa todas las reglas.'
+                : complete
                   ? 'Ponle un nombre para guardarla.'
-                  : 'Elige una lista origen para guardarla.'}
+                  : 'Completa todas las reglas para guardarla.'}
           </span>
         )}
         <span className="text-sm text-neutral-400" role="status">

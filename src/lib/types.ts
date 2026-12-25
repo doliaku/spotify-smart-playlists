@@ -39,7 +39,6 @@ export interface SmartPlaylist extends Criteria {
   name: string;
   sourceId: string;
   targetId?: string;
-  syncedName?: string;
   lastSync?: string;
   trackCount?: number;
   error?: string;
@@ -75,6 +74,8 @@ export interface MusicProvider {
   /** Includes the user's liked songs under LIKED_ID. */
   listPlaylists(): Promise<PlaylistInfo[]>;
   getTracks(playlistId: string, force?: boolean): Promise<Track[]>;
+  /** Entries the last getTracks left out (local files, episodes, unavailable items). */
+  otherItems?(playlistId: string): number;
   createPlaylist(name: string): Promise<PlaylistInfo>;
   renamePlaylist(id: string, name: string): Promise<void>;
   writePlaylist(id: string, plan: WritePlan, desired: Track[]): Promise<void>;

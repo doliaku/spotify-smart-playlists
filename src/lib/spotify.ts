@@ -40,6 +40,7 @@ export function createSpotifyProvider(
   // Keeps idle polling cheap: tracks are only downloaded again when the version key changes.
   const cache = new Map<string, { version: string; tracks: Track[] }>();
   const snapshots = new Map<string, string>();
+  const others = new Map<string, number>();
   let blockedUntil = 0;
 
   async function call(path: string, init: { method?: string; body?: unknown } = {}, retry = true): Promise<any> {
@@ -125,10 +126,14 @@ export function createSpotifyProvider(
       }
       const cached = cache.get(id);
       if (!force && version && cached?.version === version) return cached.tracks;
-      const tracks = parse(await allPages(path, first));
+      const items = await allPages(path, first);
+      const tracks = parse(items);
+      others.set(id, items.length - tracks.length);
       if (version) cache.set(id, { version, tracks });
       return tracks;
     },
+
+    otherItems: (id) => others.get(id) ?? 0,
 
     async createPlaylist(name) {
       const p = await call('/me/playlists', {

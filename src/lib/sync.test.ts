@@ -65,6 +65,14 @@ describe('syncAll', () => {
     expect(log.filter((e) => e.kind === 'error')).toHaveLength(1);
   });
 
+  it('restores the name after a rename made outside the app', async () => {
+    const { provider, lists, run } = setup();
+    await run();
+    await provider.renamePlaylist(lists[0].targetId!, 'Otro nombre');
+    await run();
+    expect((await provider.listPlaylists()).find((p) => p.id === lists[0].targetId)?.name).toBe(lists[0].name);
+  });
+
   it('renames the target and does not recreate a missing one on its own', async () => {
     const { provider, lists, run, library } = setup();
     await run();
