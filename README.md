@@ -74,7 +74,7 @@ sincronizar una copia de las reglas cada 30 minutos aunque la app esté cerrada.
 2. En tu [Spotify Developer Dashboard](https://developer.spotify.com/dashboard), guardá exactamente
    `https://doliaku.github.io/spotify-smart-playlists/callback` en **Redirect URIs**. Abrí el sitio, elegí
    **Conectar con Spotify** e ingresá el Client ID de esa misma app.
-3. Guardá y sincronizá tus reglas en el sitio para que se creen los destinos. En **Configurar GitHub Actions**,
+3. Guardá y sincronizá tus reglas en el sitio para que se creen los destinos. En la barra superior del sitio,
    usá **Exportar reglas** y reemplazá `smart-playlists.json` en `main` con el archivo descargado. Volvé a exportar
    y actualizar el archivo si cambiás, borrás o volvés a crear una lista. Si el repositorio es público, el JSON también
    lo es: incluye nombres, IDs de origen y destino y reglas, pero nunca credenciales.

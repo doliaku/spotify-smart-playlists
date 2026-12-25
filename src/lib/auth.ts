@@ -81,6 +81,23 @@ export function getStaticRefreshToken(expected: string) {
     ? saved.refreshToken : null;
 }
 
+const ACCOUNT_KEY = 'account';
+
+/**
+ * The rules kept in this browser, readable while Spotify won't say whose account this is.
+ * Null when there's no telling which saved account is the connected one.
+ */
+export function getStaticSmartPlaylists(expected: string): SmartPlaylist[] | null {
+  const account = load<{ session: string; id: string } | null>(ACCOUNT_KEY, () => null);
+  let key = account?.session === expected ? `data.spotify.${account.id}` : '';
+  if (!key) {
+    const kept = Object.keys(localStorage).filter((k) => k.startsWith('ssp.data.spotify.'));
+    if (kept.length !== 1) return null;
+    key = kept[0].slice('ssp.'.length);
+  }
+  return readBrowserData(key).smartPlaylists;
+}
+
 export const hasSession = () => Boolean(getSession());
 
 export function hasRejectedSession() {
@@ -344,6 +361,7 @@ function makeBrowserSpotify(expected: string) {
   const user = () => account ??= provider.getUser().then((found) => {
     if (!found?.id) throw new SpotifyError('api_error', 'Spotify no devolvió una cuenta válida.');
     key = `data.spotify.${found.id}`;
+    save(ACCOUNT_KEY, { session: expected, id: found.id });
     return found;
   }).catch((error: unknown) => {
     account = undefined;

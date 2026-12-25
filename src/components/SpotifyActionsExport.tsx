@@ -1,11 +1,15 @@
 import { useState } from 'react';
-import { getStaticRefreshToken } from '../lib/auth';
-import type { SmartPlaylist } from '../lib/types';
+import { getStaticRefreshToken, getStaticSmartPlaylists } from '../lib/auth';
 
-export function SpotifyActionsExport({ session, lists, busy }: { session: string; lists: SmartPlaylist[]; busy: boolean }) {
+export function SpotifyActionsExport({ session, busy }: { session: string; busy: boolean }) {
   const [notice, setNotice] = useState('');
 
   function download() {
+    const lists = getStaticSmartPlaylists(session);
+    if (!lists) {
+      setNotice('Todavía no se puede saber de qué cuenta son las reglas. Probá cuando Spotify responda.');
+      return;
+    }
     if (lists.some((list) => !list.targetId)) {
       setNotice('Sincronizá tus playlists en Spotify antes de exportarlas.');
       return;
@@ -35,13 +39,10 @@ export function SpotifyActionsExport({ session, lists, busy }: { session: string
   }
 
   return (
-    <details className="text-sm">
-      <summary className="btn cursor-pointer">Configurar GitHub Actions</summary>
-      <div className="mt-2 flex flex-wrap gap-2">
-        <button className="btn" type="button" onClick={download} disabled={busy}>Exportar reglas</button>
-        <button className="btn" type="button" onClick={() => void copyToken()}>Copiar token de renovación</button>
-      </div>
-      <div role="status">{notice}</div>
-    </details>
+    <div className="flex flex-wrap items-center gap-2 text-sm">
+      <button className="btn" type="button" onClick={download} disabled={busy}>Exportar reglas</button>
+      <button className="btn" type="button" onClick={() => void copyToken()}>Copiar token de renovación</button>
+      <div role="status" className="basis-full empty:hidden">{notice}</div>
+    </div>
   );
 }
