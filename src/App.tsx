@@ -598,6 +598,8 @@ export default function App({ loginError }: { loginError: Error | null }) {
                 initial={editing === 'new' ? undefined : editing}
                 sources={sources}
                 provider={provider}
+                playCounts={mode === 'spotify' ? spotifyState?.playCounts : undefined}
+                playCountsError={mode === 'spotify' ? spotifyState?.playCountsError : undefined}
                 paused={syncPaused}
                 onLoadError={handleError}
                 revision={mode === 'demo' ? revision : 0}
@@ -651,6 +653,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
                 <TrackTable
                   tracks={shown.tracks}
                   provider={provider}
+                  playCounts={mode === 'spotify' ? spotifyState?.playCounts : undefined}
                   withPopularity={mode === 'demo'}
                   withAdded={!selected}
                   onRemoveTrack={source && mode === 'demo' ? (track) => removeTrack(source.id, track) : undefined}

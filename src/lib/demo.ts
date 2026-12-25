@@ -101,6 +101,7 @@ export function demoTracks(library: DemoLibrary, playlistId: string): Track[] {
     const track = byId.get(id)!;
     return {
       ...track,
+      playCount: (Number(id.slice('demo-'.length)) * 13) % 31,
       genres: [...new Set(track.artists.flatMap((artist) => DEMO_GENRES[artist] ?? []))],
       topRanges: (Object.keys(DEMO_TOP) as TopRange[]).filter((range) => DEMO_TOP[range].includes(id)),
       addedAt: playlist.added?.[id] ?? null,

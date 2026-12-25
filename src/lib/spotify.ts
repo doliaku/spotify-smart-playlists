@@ -1,11 +1,13 @@
 import { clearTokens } from './auth';
 import { expiredSession, rateLimited, retryAfterSeconds, SpotifyError, spotifyNetworkError } from './errors';
 import { createGenreLookup } from './genres';
+import { attachPlayCounts, recordPlays, type PlayHistory } from './plays';
 import { ruleNeeds } from './rules';
 import { LIKED_ID, type MusicProvider, type PlaylistInfo, type TopRange, type Track } from './types';
 
 const API = 'https://api.spotify.com/v1';
 const TOP_TTL_MS = 10 * 60_000;
+const RECENT_TTL_MS = 60_000;
 const DESCRIPTION = 'Playlist inteligente. Se actualiza sola: los cambios hechos a mano se sobrescriben.';
 
 export { SpotifyError } from './errors';
@@ -46,13 +48,17 @@ export function createSpotifyProvider(
     if (typeof localStorage !== 'undefined') clearTokens();
   },
   lookupGenres = createGenreLookup(fetcher),
-): MusicProvider & { getUser(): Promise<{ id: string; name: string }> } {
+  playCounts?: { get(): PlayHistory; save(history: PlayHistory): void },
+): MusicProvider & { getUser(): Promise<{ id: string; name: string }>; recordRecentlyPlayed(force?: boolean): Promise<void> } {
   // Keeps idle polling cheap: tracks are only downloaded again when the version key changes.
   const cache = new Map<string, { version: string; tracks: Track[] }>();
   const snapshots = new Map<string, string>();
   const others = new Map<string, number>();
   let blockedUntil = 0;
   const tops = new Map<TopRange, { at: number; uris: Set<string> }>();
+  let recentForbidden: SpotifyError | undefined;
+  let recentAt = -Infinity;
+  let recording: Promise<void> | undefined;
 
   function checkCooldown() {
     if (Date.now() < blockedUntil) {
@@ -168,12 +174,54 @@ export function createSpotifyProvider(
     return tracks.map((t) => ({ ...t, genres: [...new Set(t.artistIds?.flatMap((id) => genres.get(id) ?? []))] }));
   }
 
+  async function recordRecentlyPlayed(force = false) {
+    if (!playCounts) return;
+    if (recording) return recording;
+    if (!force && Date.now() - recentAt < RECENT_TTL_MS) {
+      if (recentForbidden) throw recentForbidden;
+      return;
+    }
+    recording = (async () => {
+      const page = await call('/me/player/recently-played?limit=50').catch((error: unknown) => {
+        if (!(error instanceof SpotifyError) || error.code !== 'api_error' || error.status !== 403) throw error;
+        recentAt = Date.now();
+        recentForbidden = new SpotifyError(
+          'api_error',
+          'Falta el permiso para leer tus reproducciones recientes (user-read-recently-played). Toca “Desconectar” y vuelve a conectar Spotify para concederlo.',
+          undefined,
+          403,
+        );
+        throw recentForbidden;
+      });
+      const { history, added } = recordPlays(playCounts.get(), page.items);
+      if (added) playCounts.save(history);
+      recentForbidden = undefined;
+      recentAt = Date.now();
+    })().finally(() => { recording = undefined; });
+    return recording;
+  }
+
   return {
     withGenres,
+    recordRecentlyPlayed,
 
-    async enrich(tracks, rules) {
-      const { genre, ranges } = ruleNeeds(rules);
+    async withPlayCounts(tracks) {
+      if (!playCounts) return tracks;
+      if (!recentForbidden && tracks.length) {
+        await recordRecentlyPlayed().catch((error: unknown) => {
+          if (error !== recentForbidden) throw error;
+        });
+      }
+      return attachPlayCounts(tracks, playCounts.get().counts);
+    },
+
+    async enrich(tracks, rules, sort) {
+      const { genre, ranges, playCount } = ruleNeeds(rules, sort);
       let result = tracks;
+      if (playCount && playCounts) {
+        await recordRecentlyPlayed();
+        result = attachPlayCounts(result, playCounts.get().counts);
+      }
       if (ranges.length) {
         const top: [TopRange, Set<string>][] = [];
         for (const range of ranges) top.push([range, await topTracks(range)]);

@@ -12,11 +12,15 @@ export const TOP_RANGES: Record<TopRange, string> = {
 const isTopRange = (value: string): value is TopRange => Object.hasOwn(TOP_RANGES, value);
 
 /** The extra track data a rule set reads. */
-export function ruleNeeds(rules: RuleNode[]): { genre: boolean; ranges: TopRange[] } {
+export function ruleNeeds(rules: RuleNode[], sort?: SortKey) {
   const leaves = (nodes: RuleNode[]): Rule[] => nodes.flatMap((node) => ('rules' in node ? leaves(node.rules) : [node]));
   const all = leaves(rules);
   const ranges = all.flatMap((r) => (r.field === 'topTracks' && isTopRange(r.value) ? [r.value] : []));
-  return { genre: all.some((r) => r.field === 'genre'), ranges: [...new Set(ranges)].sort() };
+  return {
+    genre: all.some((r) => r.field === 'genre'),
+    ranges: [...new Set(ranges)].sort(),
+    playCount: sort === 'playCountDesc' || sort === 'playCountAsc' || all.some((r) => r.field === 'playCount'),
+  };
 }
 
 export const normalize = (text: string) =>
@@ -32,6 +36,7 @@ export const normalize = (text: string) =>
 export function parseNumber(field: NumberField, raw: string | undefined): number | null {
   const text = (raw ?? '').trim().replace(',', '.');
   if (field === 'year') return /^\d{4}(\.0+)?$/.test(text) ? Number(text) : null;
+  if (field === 'playCount') return /^\d+$/.test(text) && Number.isSafeInteger(Number(text)) ? Number(text) : null;
   if (field === 'duration') {
     const clock = /^(\d+):([0-5]\d)$/.exec(text);
     if (clock) return Number(clock[1]) * 60 + Number(clock[2]);
@@ -149,7 +154,9 @@ export function matchesRule(track: Track, rule: RuleNode, now = new Date()): boo
       ? track.year
       : rule.field === 'popularity'
         ? track.popularity
-        : Math.floor(track.durationMs / 1000);
+        : rule.field === 'playCount'
+          ? (track.playCount ?? 0)
+          : Math.floor(track.durationMs / 1000);
   if (actual === null) return false;
   const value = parseNumber(rule.field, rule.value)!;
   return compare(actual, rule.op, value, parseNumber(rule.field, rule.value2) ?? value);
@@ -173,6 +180,8 @@ const comparators: Record<Exclude<SortKey, 'source' | 'random'>, (a: Track, b: T
   artist: (a, b) => (a.artists[0] ?? '').localeCompare(b.artists[0] ?? '', 'es'),
   album: (a, b) => a.album.localeCompare(b.album, 'es'),
   popularity: (a, b) => (b.popularity ?? -1) - (a.popularity ?? -1),
+  playCountDesc: (a, b) => (b.playCount ?? 0) - (a.playCount ?? 0),
+  playCountAsc: (a, b) => (a.playCount ?? 0) - (b.playCount ?? 0),
   duration: (a, b) => a.durationMs - b.durationMs,
   durationDesc: (a, b) => b.durationMs - a.durationMs,
 };

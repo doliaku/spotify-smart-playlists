@@ -1,7 +1,8 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { refreshSpotifyTokens } from '../src/lib/auth';
+import { emptyPlayHistory, normalizePlayHistory } from '../src/lib/plays';
 import { createSpotifyProvider, SpotifyError } from '../src/lib/spotify';
 import { syncAll } from '../src/lib/sync';
 import { isList } from './playlist-definition.js';
@@ -9,7 +10,7 @@ import { isList } from './playlist-definition.js';
 class ConfigurationError extends Error {}
 
 export async function runSync({
-  env = process.env, read = readFile, fetcher = fetch, log = console.log,
+  env = process.env, read = readFile, write = writeFile, fetcher = fetch, log = console.log,
 } = {}) {
   const { SPOTIFY_CLIENT_ID: clientId, SPOTIFY_REFRESH_TOKEN: refreshToken, SMART_PLAYLISTS_FILE: file } = env;
   let lists;
@@ -21,7 +22,7 @@ export async function runSync({
   if (!Array.isArray(lists) || !lists.every(isList)) {
     throw new ConfigurationError('The rules file must contain an array of smart playlist definitions.');
   }
-  if (!lists.length) {
+  if (!lists.length && (!clientId?.trim() || !refreshToken?.trim())) {
     log('No smart playlists configured; nothing to sync.');
     return;
   }
@@ -34,6 +35,15 @@ export async function runSync({
     throw new ConfigurationError('Set the SPOTIFY_CLIENT_ID and SPOTIFY_REFRESH_TOKEN Actions secrets.');
   }
 
+  const playCountsFile = env.PLAY_COUNTS_FILE || 'play-counts.json';
+  let playHistory;
+  try {
+    playHistory = normalizePlayHistory(JSON.parse(await read(playCountsFile, 'utf8')));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw new ConfigurationError('Could not read the play counts file as JSON.');
+    playHistory = emptyPlayHistory();
+  }
+  const original = playHistory;
   const spotifyFetch = (url, init) => fetcher(url, { ...init, signal: AbortSignal.timeout(20_000) });
   let tokens;
   const provider = createSpotifyProvider(async (force, rejectedToken) => {
@@ -41,7 +51,21 @@ export async function runSync({
       tokens = await refreshSpotifyTokens(clientId, tokens?.refreshToken ?? refreshToken, spotifyFetch);
     }
     return tokens.accessToken;
-  }, spotifyFetch);
+  }, spotifyFetch, undefined, undefined, {
+    get: () => playHistory,
+    save: (history) => { playHistory = history; },
+  });
+  try {
+    await provider.recordRecentlyPlayed();
+  } catch (error) {
+    if (!(error instanceof SpotifyError) || error.code !== 'api_error' || error.status !== 403) throw error;
+    log(error.message);
+  }
+  if (playHistory !== original) await write(playCountsFile, `${JSON.stringify(playHistory)}\n`, 'utf8');
+  if (!lists.length) {
+    log('No smart playlists configured; nothing to sync.');
+    return;
+  }
   const failed = new Set();
   let changed = 0;
   for (const list of lists) delete list.error;

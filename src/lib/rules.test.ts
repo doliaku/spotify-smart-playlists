@@ -236,9 +236,28 @@ describe('genre and top tracks', () => {
       { id: 'g', match: 'any', rules: [rule('topTracks', 'is', 'long_term'), rule('genre', 'contains', 'rock')] },
       rule('topTracks', 'isNot', 'long_term'),
     ];
-    expect(ruleNeeds(rules)).toEqual({ genre: true, ranges: ['long_term'] });
-    expect(ruleNeeds([rule('artist', 'is', 'A')])).toEqual({ genre: false, ranges: [] });
+    expect(ruleNeeds(rules)).toEqual({ genre: true, ranges: ['long_term'], playCount: false });
+    expect(ruleNeeds([rule('artist', 'is', 'A')])).toEqual({ genre: false, ranges: [], playCount: false });
     expect(describeCriteria({ match: 'all', rules, sort: 'source', limit: null }))
       .toBe('(Tus más escuchados está en De siempre o Género contiene rock) y Tus más escuchados no está en De siempre');
+  });
+});
+
+describe('play counts', () => {
+  it('matches counts within numeric bounds, defaults to zero and rejects invalid inputs', () => {
+    expect(matchesRule(track('unplayed'), rule('playCount', 'equals', '0'))).toBe(true);
+    expect(matchesRule(track('played', { playCount: 4 }), rule('playCount', 'between', '4', '6'))).toBe(true);
+    expect(matchesRule(track('played', { playCount: 4 }), rule('playCount', 'after', '4'))).toBe(false);
+    for (const value of ['', '-1', '0.5', 'abc']) expect(isRuleComplete(rule('playCount', 'equals', value))).toBe(false);
+  });
+
+  it('enriches for nested rules or sorting and sorts before applying the limit', () => {
+    const tracks = [track('never'), track('three', { playCount: 3 }), track('one', { playCount: 1 })];
+    const rules: RuleNode[] = [{ id: 'group', match: 'all', rules: [rule('playCount', 'after', '0')] }];
+    expect(ruleNeeds(rules).playCount).toBe(true);
+    expect(ruleNeeds([], 'playCountAsc').playCount).toBe(true);
+    expect(evaluate(tracks, criteria({ rules, sort: 'playCountDesc', limit: 1 })).map((t) => t.id)).toEqual(['three']);
+    expect(evaluate(tracks, criteria({ rules: [rule('title', 'isNot', 'none')], sort: 'playCountAsc' })).map((t) => t.id))
+      .toEqual(['never', 'one', 'three']);
   });
 });

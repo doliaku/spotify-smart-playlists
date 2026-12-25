@@ -1,4 +1,5 @@
 import { expiredSession, rateLimited, rejectedClient, retryAfterSeconds, SpotifyError, spotifyNetworkError } from './errors';
+import { normalizePlayHistory, type PlayHistory } from './plays';
 import { createSpotifyProvider } from './spotify';
 import { load, save } from './storage';
 import { syncAll } from './sync';
@@ -12,6 +13,7 @@ const SCOPES = [
   'playlist-modify-public',
   'playlist-modify-private',
   'user-top-read',
+  'user-read-recently-played',
 ].join(' ');
 
 const TOKENS_KEY = 'ssp.tokens';
@@ -43,6 +45,8 @@ export interface SpotifyState extends ModeData {
   lastErrorCode?: 'invalid_client' | 'auth_expired';
   retryAfterSec?: number;
   intervalMs: number;
+  playCounts?: PlayHistory['counts'];
+  playCountsError?: string;
 }
 
 export const isStaticMode = () => import.meta.env.VITE_STATIC_MODE === 'true';
@@ -200,7 +204,10 @@ export const connectSpotify = async (expected: string) => {
 
 export const getSpotifyState = async (expected: string) =>
   isStaticMode()
-    ? withBrowserState(expected, ({ read }) => read())
+    ? withBrowserState(expected, async ({ read, provider }) => {
+      const playCountsError = await collectBrowserPlays(provider);
+      return { ...read(), lastError: playCountsError ?? null, playCountsError };
+    })
     : authenticated<SpotifyState>(await ensureSession(expected), 'state');
 
 export type SpotifyDefinition = SmartPlaylist | (Omit<SmartPlaylist, 'targetId'> & { targetId: null });
@@ -230,7 +237,10 @@ export const updateSpotifyLists = async (expected: string, smartPlaylists: Spoti
 export const syncSpotifyLists = async (expected: string, force: boolean) =>
   isStaticMode()
     ? withBrowserState(expected, async ({ read, write, provider }) => {
+      const playCountsError = await collectBrowserPlays(provider);
       const state = read();
+      state.lastError = playCountsError ?? null;
+      state.playCountsError = playCountsError;
       if (!state.smartPlaylists.length) return state;
       await syncAll(provider, state.smartPlaylists, {
         patch(id, patch) {
@@ -244,11 +254,25 @@ export const syncSpotifyLists = async (expected: string, force: boolean) =>
       }, force);
       state.lastRun = new Date().toISOString();
       write(state);
-      return state;
+      return { ...state, playCounts: read().playCounts };
     })
     : authenticated<SpotifyState>(await ensureSession(expected), 'sync', 'POST', { force });
 
+async function collectBrowserPlays(provider: ReturnType<typeof createSpotifyProvider>) {
+  try {
+    await provider.recordRecentlyPlayed();
+  } catch (error) {
+    if (!(error instanceof SpotifyError) || error.code !== 'api_error' || error.status !== 403) throw error;
+    return error.message;
+  }
+}
+
+type BrowserData = ModeData & { lastRun?: string | null; playHistory?: PlayHistory };
+
+const readBrowserData = (key: string) => load<BrowserData>(key, () => ({ smartPlaylists: [], log: [] }));
+
 function makeBrowserSpotify(expected: string) {
+  let key: string;
   const provider = createSpotifyProvider(
     (force, rejectedToken) => getAccessToken(force, expected, rejectedToken),
     undefined,
@@ -256,9 +280,18 @@ function makeBrowserSpotify(expected: string) {
       const saved = getTokens();
       if (getSession() === expected && saved && !('sessionKey' in saved) && saved.accessToken === rejectedToken) clearTokens();
     },
+    undefined,
+    {
+      get: () => normalizePlayHistory(readBrowserData(key).playHistory),
+      save: (playHistory) => {
+        assertSession(expected);
+        save(key, { ...readBrowserData(key), playHistory });
+      },
+    },
   );
   const user = provider.getUser().then((account) => {
     if (!account?.id) throw new SpotifyError('api_error', 'Spotify no devolvió una cuenta válida.');
+    key = `data.spotify.${account.id}`;
     return account;
   });
   return { expected, provider, user };
@@ -278,17 +311,16 @@ async function withBrowserState(
   });
   const key = `data.spotify.${user.id}`;
   const read = (): SpotifyState => {
-    const { smartPlaylists, log, lastRun } = load<ModeData & { lastRun?: string | null }>(
-      key, () => ({ smartPlaylists: [], log: [] }),
-    );
+    const { smartPlaylists, log, lastRun, playHistory } = readBrowserData(key);
     return {
       smartPlaylists, log, user, connected: true, canImport: false, syncing: false,
       lastRun: lastRun ?? null, lastError: null, intervalMs: 30 * 60_000,
+      playCounts: normalizePlayHistory(playHistory).counts,
     };
   };
   const write = ({ smartPlaylists, log, lastRun }: SpotifyState) => {
     assertSession(expected);
-    save(key, { smartPlaylists, log, lastRun });
+    save(key, { ...readBrowserData(key), smartPlaylists, log, lastRun });
   };
   const run = async () => {
     assertSession(expected);

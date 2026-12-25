@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { SpotifyError } from '../lib/errors';
 import { LIMIT_UNITS, SORT_LABELS } from '../lib/labels';
+import { attachPlayCounts, type PlayHistory } from '../lib/plays';
 import { completeRules, evaluate, isRuleComplete, parseLimit, ruleNeeds } from '../lib/rules';
 import type { LimitUnit, MusicProvider, PlaylistInfo, SmartPlaylist, SortKey, Track, RuleNode } from '../lib/types';
 import { newRule, RuleList } from './RuleList';
@@ -10,6 +11,8 @@ interface Props {
   initial?: SmartPlaylist;
   sources: PlaylistInfo[];
   provider: MusicProvider;
+  playCounts?: PlayHistory['counts'];
+  playCountsError?: string;
   paused?: boolean;
   onLoadError?(error: unknown): void;
   revision: number;
@@ -21,7 +24,7 @@ interface Props {
 const hasValue = (rule: RuleNode): boolean =>
   'rules' in rule ? rule.rules.some(hasValue) : Boolean(rule.value.trim() || (rule.op === 'between' && rule.value2?.trim()));
 
-export function RuleBuilder({ initial, sources, provider, paused, onLoadError, revision, withPopularity, onSave, onCancel }: Props) {
+export function RuleBuilder({ initial, sources, provider, playCounts, playCountsError, paused, onLoadError, revision, withPopularity, onSave, onCancel }: Props) {
   const [list, setList] = useState<SmartPlaylist>(
     () =>
       initial ?? {
@@ -64,14 +67,14 @@ export function RuleBuilder({ initial, sources, provider, paused, onLoadError, r
   }, [list.sourceId, provider, version, paused, onLoadError, revision]);
 
   const raw = loaded?.id === list.sourceId ? loaded : null;
-  const needed = ruleNeeds(list.rules);
-  const needs = needed.genre || needed.ranges.length ? JSON.stringify(needed) : '';
+  const needed = ruleNeeds(list.rules, list.sort);
+  const needs = needed.genre || needed.ranges.length || (needed.playCount && !playCounts) ? JSON.stringify(needed) : '';
   const enriching = Boolean(needs && provider.enrich && raw && !raw.error);
 
   useEffect(() => {
     if (!enriching || !raw || !provider.enrich) return;
     let cancelled = false;
-    provider.enrich(raw.tracks, list.rules).then(
+    provider.enrich(raw.tracks, list.rules, list.sort).then(
       (tracks) => !cancelled && setEnriched({ from: raw, needs, tracks }),
       (e: Error) => {
         if (cancelled) return;
@@ -85,10 +88,12 @@ export function RuleBuilder({ initial, sources, provider, paused, onLoadError, r
   const source = !enriching ? raw : enriched?.from === raw && enriched?.needs === needs ? enriched : null;
   const hasRuleValue = list.rules.some(hasValue);
   const complete = list.rules.length > 0 && list.rules.every(isRuleComplete);
-  const preview = useMemo(
-    () => evaluate(source?.tracks ?? [], { ...list, rules: completeRules(list.rules) }),
-    [source, list],
-  );
+  const previewError = needed.playCount ? playCountsError ?? source?.error : source?.error;
+  const preview = useMemo(() => {
+    if (previewError || !source) return [];
+    const tracks = needed.playCount && playCounts ? attachPlayCounts(source.tracks, playCounts) : source.tracks;
+    return evaluate(tracks, { ...list, rules: completeRules(list.rules) });
+  }, [source, list, needed.playCount, playCounts, previewError]);
   const artists = useMemo(() => [...new Set(source?.tracks.flatMap((t) => t.artists))].sort(), [source]);
   const genres = useMemo(() => [...new Set(source?.tracks.flatMap((t) => t.genres ?? []))].sort(), [source]);
   const hasSource = sources.some((s) => s.id === list.sourceId);
@@ -205,13 +210,14 @@ export function RuleBuilder({ initial, sources, provider, paused, onLoadError, r
           </span>
         )}
         <span className="text-sm text-neutral-400" role="status">
-          {source?.error ?? (source ? hasRuleValue && `Vista previa: ${preview.length} de ${source.tracks.length} temas` : (raw ? 'Consultando datos para las reglas…' : 'Cargando lista origen…'))}
+          {previewError ?? (source ? hasRuleValue && `Vista previa: ${preview.length} de ${source.tracks.length} temas` : (raw ? 'Consultando datos para las reglas…' : 'Cargando lista origen…'))}
         </span>
       </div>
       {(source || !hasRuleValue) && (
         <TrackTable
           tracks={preview}
           provider={provider}
+          playCounts={playCounts}
           withPopularity={withPopularity}
           withAdded
           emptyMessage={hasRuleValue ? undefined : 'Escribe un valor en las reglas para ver los temas que coinciden.'}

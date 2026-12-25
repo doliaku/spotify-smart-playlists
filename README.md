@@ -49,6 +49,11 @@ Usa una sola instancia del servidor y configura `DATA_DIR` en un volumen persist
 no lo publiques ni lo guardes en Git. Puedes cambiar el intervalo con `SYNC_INTERVAL_MS` y consultar el estado del
 programador en `/api/health`.
 
+La columna y las reglas de **Reproducciones** cuentan las escuchas recientes observadas al sincronizar,
+no el historial completo de Spotify. Si ya habías conectado tu cuenta, desconectala y volvé a conectarla
+una vez para conceder `user-read-recently-played`. En GitHub Actions, reemplazá también el secreto
+`SPOTIFY_REFRESH_TOKEN` con el token nuevo.
+
 ### GitHub Pages + GitHub Actions
 
 El sitio de este repositorio se publicará en **https://doliaku.github.io/spotify-smart-playlists/**.
@@ -78,4 +83,8 @@ sincronizar una copia de las reglas cada 30 minutos aunque la app esté cerrada.
    Para detener la sincronización al desconectar del navegador, deshabilitá también el workflow o eliminá el secreto.
 
 Para probar el artefacto localmente, ejecutá `npm run build:pages`. `npm run sync:ci` ejecuta la sincronización
-con las mismas variables de entorno; `SMART_PLAYLISTS_FILE` permite usar otro archivo.
+con las mismas variables de entorno; `SMART_PLAYLISTS_FILE` permite usar otro archivo de reglas.
+Las reproducciones se acumulan por separado en el navegador y en `play-counts.json` en GitHub Actions.
+El workflow guarda ese archivo en Git; no contiene credenciales, pero incluye URIs de temas y horarios de
+escucha que serán visibles si el repositorio es público. Para ejecuciones locales, `PLAY_COUNTS_FILE`
+permite cambiar la ruta del archivo.
