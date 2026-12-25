@@ -5,7 +5,10 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build && node -e \"require('fs').cpSync('dist/index.html','dist/callback/index.html')\" && vite build --ssr server/index.js --outDir dist-server",
+    "build:pages": "VITE_STATIC_MODE=true VITE_BASE_PATH=/spotify-smart-playlists/ npm run build",
+    "build:ci": "vite build --ssr server/sync-ci.js --outDir dist-server/ci",
     "start": "node dist-server/index.js",
+    "sync:ci": "npm run build:ci && node dist-server/ci/sync-ci.js",
     "test": "vitest run"
   },
   "type": "module",

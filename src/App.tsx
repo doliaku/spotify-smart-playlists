@@ -3,10 +3,11 @@ import { AddTrackModal } from './components/AddTrackModal';
 import { ConnectModal } from './components/ConnectModal';
 import { RuleBuilder } from './components/RuleBuilder';
 import { Sidebar, type Selection } from './components/Sidebar';
+import { SpotifyActionsExport } from './components/SpotifyActionsExport';
 import { SyncLog } from './components/SyncLog';
 import { TrackTable } from './components/TrackTable';
 import {
-  clearTokens, connectSpotify, getAccessToken, getSession, getSpotifyState, hasRejectedSession, hasSession, isValidClientId, logout, startLogin,
+  clearTokens, connectSpotify, getAccessToken, getSession, getSpotifyState, hasRejectedSession, hasSession, isStaticMode, isValidClientId, logout, startLogin,
   syncSpotifyLists, updateSpotifyLists,
   type SpotifyDefinition, type SpotifyState,
 } from './lib/auth';
@@ -152,11 +153,13 @@ export default function App({ loginError }: { loginError: Error | null }) {
         if (!active()) return false;
         if (savingId && state.retryAfterSec) throw rateLimited(state.retryAfterSec);
         if (state.connected) {
-          const legacyKey = `data.spotify.${state.user.id}`;
-          const legacy = readData(legacyKey).smartPlaylists;
-          if (legacy.length && state.canImport) {
-            state = await updateSpotifyLists(session, legacy, true);
-            if (state.imported) save(legacyKey, emptyData());
+          if (state.canImport) {
+            const legacyKey = `data.spotify.${state.user.id}`;
+            const legacy = readData(legacyKey).smartPlaylists;
+            if (legacy.length) {
+              state = await updateSpotifyLists(session, legacy, true);
+              if (state.imported) save(legacyKey, emptyData());
+            }
           }
           if (!active()) return false;
           if (edit) state = await updateSpotifyLists(session, edit(state.smartPlaylists));
@@ -498,7 +501,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
         >
           <div>{mode === 'demo' ? 'MODO DEMO' : sessionError ? 'SESIÓN VENCIDA' : user ? `SPOTIFY · ${user.name}` : 'CONECTANDO…'}</div>
           <div>{syncPaused ? 'Sincronización en pausa' : busy ? 'Sincronizando…' : mode === 'spotify'
-            ? `${lastRun ? `Sincronizado ${lastRun.toLocaleTimeString('es')} · ` : ''}2do plano en servidor`
+            ? `${lastRun ? `Sincronizado ${lastRun.toLocaleTimeString('es')} · ` : ''}${isStaticMode() ? 'Sincronización local' : '2do plano en servidor'}`
             : lastRun ? `Sincronizado ${lastRun.toLocaleTimeString('es')} · cada 30 s` : 'Sin sincronizar'}</div>
         </div>
         <button className="btn max-sm:px-3" onClick={() => void sync(true)} disabled={busy || syncPaused}>
@@ -510,6 +513,9 @@ export default function App({ loginError }: { loginError: Error | null }) {
           </button>
         ) : (
           <>
+            {isStaticMode() && spotifyState?.connected && !syncPaused && (
+              <SpotifyActionsExport key={session} session={session} lists={smart} busy={busy} />
+            )}
             <button className="btn" onClick={viewDemo} disabled={disconnecting}>
               Ver demo
             </button>
