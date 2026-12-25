@@ -19,6 +19,8 @@ function spotifyMock() {
     refreshes: [] as string[],
     calls: 0,
     blocked: false,
+    profileBlocked: false,
+    refreshedUser: 'lucas',
     rejectAccess: false,
     revoke: false,
     setSource(tracks: string[]) {
@@ -38,7 +40,11 @@ function spotifyMock() {
       if (mock.rejectAccess && new Headers(init?.headers).get('Authorization') === 'Bearer first') {
         return json({ error: { message: 'Expired' } }, 401);
       }
-      if (url.pathname === '/v1/me') return json({ id: 'lucas', display_name: 'Lucas' });
+      if (url.pathname === '/v1/me') {
+        if (mock.profileBlocked) return json({ error: { message: 'Unavailable' } }, 503);
+        const refreshed = new Headers(init?.headers).get('Authorization')?.startsWith('Bearer access-');
+        return json({ id: refreshed ? mock.refreshedUser : 'lucas', display_name: 'Lucas' });
+      }
       if (url.pathname === '/v1/me/tracks') return json({ total: 0, items: [], next: null });
       if (url.pathname === '/v1/me/playlists' && method === 'GET') {
         if (mock.blocked) return json({ error: { message: 'Unavailable' } }, 503);
@@ -220,6 +226,28 @@ describe('server-only Spotify sync', () => {
     await new Promise((resolve) => setTimeout(resolve, interval * 3));
     expect(spotify.calls).toBe(calls);
     expect(targetTracks()).toEqual(['spotify:track:old', 'spotify:track:kept']);
+  });
+
+  it('persists a rotated token before profile verification and retries verification after restart', async () => {
+    await listen(false);
+    await connect();
+    spotify.profileBlocked = true;
+    const failed = await api('auth/token?force=1');
+    expect(failed.ok).toBe(false);
+    expect(await failed.text()).not.toContain('access-1');
+    expect(saved().tokens).toMatchObject({ refreshToken: 'refresh-1', pendingVerification: true });
+    await close?.();
+    await listen(false);
+
+    spotify.profileBlocked = false;
+    expect(await (await api('auth/token')).json()).toMatchObject({ accessToken: 'access-1' });
+    expect(saved().tokens).not.toHaveProperty('pendingVerification');
+    expect(await (await api('auth/token?force=1')).json()).toMatchObject({ accessToken: 'access-2' });
+    expect(spotify.refreshes).toEqual(['initial-refresh', 'refresh-1']);
+
+    spotify.refreshedUser = 'other-account';
+    expect((await api('auth/token?force=1')).status).toBe(401);
+    expect(saved()).not.toHaveProperty('tokens');
   });
 
   it('requires the session key, validates definitions, and preserves managed data unless recreating', async () => {

@@ -66,19 +66,26 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
     if (refreshing.has(id)) return refreshing.get(id);
     const { tokens } = account;
     if (!tokens) throw new ApiError(401, reconnect);
-    if (!expired(tokens) && (!force || (rejectedToken && rejectedToken !== tokens.accessToken))) return tokens;
+    if (!tokens.pendingVerification && !expired(tokens) &&
+      (!force || (rejectedToken && rejectedToken !== tokens.accessToken))) return tokens;
 
     const promise = (async () => {
+      let current = tokens;
       try {
-        const next = await refresh(tokens);
-        const user = await createSpotifyProvider(async () => next.accessToken, spotifyFetch).getUser();
-        if (user.id !== id) throw new ApiError(401, reconnect);
-        if (account.tokens !== tokens) throw new ApiError(401, reconnect);
-        account.tokens = next;
+        if (!tokens.pendingVerification || expired(tokens)) {
+          const next = await refresh(tokens);
+          if (account.tokens !== tokens) throw new ApiError(401, reconnect);
+          current = account.tokens = { ...next, pendingVerification: true };
+          save();
+        }
+        // The original access and refresh tokens came from the browser, so keep the rotated token but don't use it for writes until its account is verified.
+        const user = await createSpotifyProvider(async () => current.accessToken, spotifyFetch).getUser();
+        if (user.id !== id || account.tokens !== current) throw new ApiError(401, reconnect);
+        delete current.pendingVerification;
         save();
-        return next;
+        return current;
       } catch (error) {
-        if (error.status === 401 && account.tokens === tokens) {
+        if (error.status === 401 && account.tokens === current) {
           delete account.tokens;
           providers.delete(id);
           account.lastError = reconnect;
