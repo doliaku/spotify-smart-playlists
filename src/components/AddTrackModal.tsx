@@ -1,6 +1,5 @@
 import { useState } from 'react';
-import { addToDemoPlaylist, demoTracks, type DemoLibrary } from '../lib/demo';
-import { evaluate } from '../lib/rules';
+import { previewDemoTrack, type DemoLibrary } from '../lib/demo';
 import type { SmartPlaylist, Track } from '../lib/types';
 import { Modal } from './Modal';
 
@@ -27,13 +26,11 @@ export function AddTrackModal({ library, smart, initialPlaylistId, preferredSmar
     .sort((a, b) => a.artists[0].localeCompare(b.artists[0], 'es'));
   const smartForSource = smart.filter((s) => s.sourceId === playlistId);
   const preferred = smartForSource.find((s) => s.id === preferredSmartId);
-  // Date rules are checked as if the track were being added now.
-  const matches = (track: Track, list: SmartPlaylist) =>
-    evaluate([{ ...track, addedAt: new Date().toISOString() }], { ...list, limit: null }).length > 0;
+  const destinations = (track: Track, lists: SmartPlaylist[]) => (lists.length ? previewDemoTrack(library, playlistId, track, lists) : []);
   const selected =
     choice ||
-    (preferred && available.find((t) => matches(t, preferred)))?.id ||
-    available.find((t) => smartForSource.some((s) => matches(t, s)))?.id ||
+    (preferred && available.find((t) => destinations(t, [preferred]).length > 0))?.id ||
+    available.find((t) => destinations(t, smartForSource).length > 0)?.id ||
     available[0]?.id ||
     CUSTOM;
 
@@ -53,14 +50,12 @@ export function AddTrackModal({ library, smart, initialPlaylistId, preferredSmar
     };
   };
   const track = selected === CUSTOM ? custom() : library.catalog.find((t) => t.id === selected)!;
-  const nextSource = track ? demoTracks(addToDemoPlaylist(library, playlistId, track), playlistId) : [];
-  const holds = (tracks: Track[]) => tracks.some((t) => t.uri === track?.uri);
-  const matching = track ? smartForSource.filter((s) => matches(track, s)) : [];
-  const entering = matching.filter((s) => holds(evaluate(nextSource, s)));
-  const cut = matching.filter((s) => !entering.includes(s));
+  const matching = track ? destinations(track, smartForSource) : [];
+  const uncapped = track ? destinations(track, smartForSource.map((s) => ({ ...s, limit: null }))) : [];
+  const cut = uncapped.filter((s) => !matching.some((m) => m.id === s.id));
   const names = (lists: SmartPlaylist[]) => lists.map((s) => s.name).join(', ');
   const verdict = [
-    entering.length && `Entrará en: ${names(entering)}`,
+    matching.length && `Entrará en: ${names(matching)}`,
     cut.length && `Cumple las reglas, pero queda fuera por el límite de: ${names(cut)}`,
   ]
     .filter(Boolean)
@@ -113,7 +108,7 @@ export function AddTrackModal({ library, smart, initialPlaylistId, preferredSmar
         <p className="text-sm text-neutral-400" role="status">
           {!track
             ? 'Completa título, artista, año y duración.'
-            : verdict || 'No cumple las reglas de ninguna playlist inteligente de esta lista.'}
+            : verdict || 'No entrará en ninguna playlist inteligente de esta lista.'}
         </p>
         <button className="btn-primary" disabled={!track}>
           Agregar

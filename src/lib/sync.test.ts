@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { addToDemoPlaylist, createDemoData, createDemoLibrary, createDemoProvider } from './demo';
+import { describe, expect, it, vi } from 'vitest';
+import { addToDemoPlaylist, createDemoData, createDemoLibrary, createDemoProvider, previewDemoTrack } from './demo';
+import { load, save } from './storage';
 import { planSync, syncAll } from './sync';
 import { LIKED_ID, type LogEntry, type SmartPlaylist } from './types';
 
@@ -85,6 +86,119 @@ describe('syncAll', () => {
     await run();
     expect(lists[0].error).toMatch('destino');
     expect(library().playlists).toHaveLength(count);
+  });
+
+  it('persists a source removal and updates all targets sharing the source', async () => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+    });
+    try {
+      const readLibrary = () => load('demo.library', createDemoLibrary);
+      const readData = () => load('data.demo', createDemoData);
+      const newProvider = () => createDemoProvider(readLibrary, (library) => save('demo.library', library));
+      const provider = newProvider();
+      const data = readData();
+      data.smartPlaylists.push({
+        ...data.smartPlaylists[0],
+        id: 'persiana-only',
+        name: 'Solo Persiana americana',
+        rules: [{ id: 'title', field: 'title', op: 'is', value: 'Persiana americana' }],
+      });
+      const run = async (demo: ReturnType<typeof newProvider>, current: typeof data) => {
+        await syncAll(demo, current.smartPlaylists, {
+          patch: (id, patch) => Object.assign(current.smartPlaylists.find((list) => list.id === id)!, patch),
+          log: (entry) => current.log.push({ ...entry, at: new Date().toISOString(), id: crypto.randomUUID() }),
+        });
+        save('data.demo', current);
+      };
+      await run(provider, data);
+      const track = (await provider.getTracks(LIKED_ID)).find((t) => t.title === 'Persiana americana')!;
+      provider.removeTrackFromSource(LIKED_ID, track.id);
+      await run(provider, readData());
+
+      const reloaded = newProvider();
+      const saved = readData();
+      const [soda, radiohead, persiana] = saved.smartPlaylists;
+      expect((await reloaded.listPlaylists()).find((p) => p.id === LIKED_ID)?.total).toBe(17);
+      expect((await reloaded.getTracks(LIKED_ID)).map((t) => t.id)).not.toContain(track.id);
+      expect((await reloaded.getTracks('demo-ruta')).map((t) => t.id)).toContain(track.id);
+      expect([soda.trackCount, radiohead.trackCount, persiana.trackCount]).toEqual([1, 4, 0]);
+      expect((await reloaded.getTracks(soda.targetId!)).map((t) => t.title)).toEqual(['En la ciudad de la furia']);
+      expect(await reloaded.getTracks(persiana.targetId!)).toEqual([]);
+      expect(saved.log.filter((entry) => entry.kind === 'updated')).toMatchObject([
+        { playlistName: soda.name, message: '−1 quitados' },
+        { playlistName: persiana.name, message: '−1 quitados' },
+      ]);
+      const savedLog = [...saved.log];
+      await run(reloaded, saved);
+      expect(readData().log).toEqual(savedLog);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not remove tracks from missing or managed sources', async () => {
+    const { provider, lists, run, titles } = setup();
+    await run();
+    const [list] = lists;
+    const before = await titles(list);
+    const [track] = await provider.getTracks(list.targetId!);
+    expect(() => provider.removeTrackFromSource('missing', track.id)).toThrow('No se encontró la playlist.');
+    expect(() => provider.removeTrackFromSource(list.targetId!, track.id)).toThrow('playlist inteligente');
+    expect(await titles(list)).toEqual(before);
+  });
+
+  it('updates an existing target after a rule edit without changing another list on the source', async () => {
+    const { lists, log, run, titles } = setup();
+    const [edited] = lists;
+    const unchanged = { ...edited, id: 'same-source', name: 'Otra lista de Soda' };
+    lists.push(unchanged);
+    await run();
+    const target = edited.targetId;
+    const original = await titles(unchanged);
+
+    Object.assign(edited, {
+      match: 'any',
+      rules: [
+        { id: 'zoom', field: 'title', op: 'is', value: 'Zoom' },
+        { id: 'ligera', field: 'title', op: 'is', value: 'De música ligera' },
+      ],
+      sort: 'yearDesc',
+      limit: 2,
+    } satisfies Partial<SmartPlaylist>);
+    await run();
+    expect(edited.targetId).toBe(target);
+    expect(await titles(edited)).toEqual(['Zoom', 'De música ligera']);
+    expect(await titles(unchanged)).toEqual(original);
+    expect(log.filter((entry) => entry.kind === 'updated')).toEqual([
+      { playlistName: edited.name, kind: 'updated', message: '+2 agregados, −2 quitados' },
+    ]);
+  });
+});
+
+describe('previewDemoTrack', () => {
+  it('reports only targets that will include a matching candidate after sorting and limiting', () => {
+    const library = createDemoLibrary();
+    const candidate = library.catalog.find((t) => t.title === 'Trátame suavemente')!;
+    const [uncapped] = createDemoData().smartPlaylists;
+    const capped = { ...uncapped, id: 'capped', sort: 'title', limit: 1 } satisfies SmartPlaylist;
+    expect(previewDemoTrack(library, LIKED_ID, candidate, [uncapped, capped])).toEqual([uncapped]);
+    expect(previewDemoTrack(library, LIKED_ID, candidate, [capped])).toEqual([]);
+    expect(previewDemoTrack(library, 'missing', candidate, [capped])).toEqual([]);
+  });
+
+  it('uses the source’s actual insertion order for a capped playlist without duplicating existing tracks', () => {
+    const library = createDemoLibrary();
+    const candidate = library.catalog.find((t) => t.title === 'Trátame suavemente')!;
+    const [list] = createDemoData().smartPlaylists;
+    const capped = { ...list, sort: 'source', limit: 1 } satisfies SmartPlaylist;
+    expect(previewDemoTrack(library, LIKED_ID, candidate, [capped])).toEqual([capped]);
+    const alreadyLiked = library.catalog.find((t) => t.title === 'En la ciudad de la furia')!;
+    expect(previewDemoTrack(library, LIKED_ID, alreadyLiked, [capped])).toEqual([]);
+    const regular = { ...capped, sourceId: 'demo-ruta' };
+    expect(previewDemoTrack(library, 'demo-ruta', candidate, [regular])).toEqual([]);
   });
 });
 

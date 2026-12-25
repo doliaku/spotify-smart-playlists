@@ -1,4 +1,5 @@
-import { LIKED_ID, type ModeData, type MusicProvider, type Track } from './types';
+import { evaluate } from './rules';
+import { LIKED_ID, type ModeData, type MusicProvider, type SmartPlaylist, type Track } from './types';
 
 export interface DemoLibrary {
   catalog: Track[];
@@ -159,7 +160,17 @@ export function addToDemoPlaylist(library: DemoLibrary, playlistId: string, trac
   return next;
 }
 
-export function createDemoProvider(read: () => DemoLibrary, write: (library: DemoLibrary) => void): MusicProvider {
+export function previewDemoTrack(library: DemoLibrary, sourceId: string, track: Track, smart: SmartPlaylist[]): SmartPlaylist[] {
+  const next = addToDemoPlaylist(library, sourceId, track);
+  if (!next.playlists.some((p) => p.id === sourceId)) return [];
+  const tracks = demoTracks(next, sourceId);
+  return smart.filter((list) => list.sourceId === sourceId && evaluate(tracks, list).some((t) => t.id === track.id));
+}
+
+export function createDemoProvider(
+  read: () => DemoLibrary,
+  write: (library: DemoLibrary) => void,
+): MusicProvider & { removeTrackFromSource(sourceId: string, trackId: string): void } {
   const find = (library: DemoLibrary, id: string) => {
     const playlist = library.playlists.find((p) => p.id === id);
     if (!playlist) throw new Error('No se encontró la playlist.');
@@ -177,6 +188,12 @@ export function createDemoProvider(read: () => DemoLibrary, write: (library: Dem
     },
     async getTracks(id) {
       return demoTracks(read(), id);
+    },
+    removeTrackFromSource(sourceId, trackId) {
+      update(sourceId, (source) => {
+        if (source.managed) throw new Error('No se pueden quitar temas de una playlist inteligente.');
+        source.trackIds = source.trackIds.filter((id) => id !== trackId);
+      });
     },
     async createPlaylist(name) {
       const library = read();

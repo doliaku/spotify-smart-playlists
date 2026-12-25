@@ -10,9 +10,10 @@ interface Props {
   withPopularity: boolean;
   withAdded?: boolean;
   emptyMessage?: string;
+  onRemoveTrack?: (track: Track) => void;
 }
 
-export function TrackTable({ tracks, withPopularity, withAdded, emptyMessage = 'Sin temas.' }: Props) {
+export function TrackTable({ tracks, withPopularity, withAdded, emptyMessage = 'Sin temas.', onRemoveTrack }: Props) {
   if (tracks.length === 0) {
     return <p className="rounded-md border border-dashed border-line p-6 text-center text-sm text-neutral-500">{emptyMessage}</p>;
   }
@@ -26,6 +27,7 @@ export function TrackTable({ tracks, withPopularity, withAdded, emptyMessage = '
                 {h}
               </th>
             ))}
+            {onRemoveTrack && <th scope="col" className="px-3 py-2 text-right font-semibold">Acciones</th>}
           </tr>
         </thead>
         <tbody>
@@ -39,6 +41,13 @@ export function TrackTable({ tracks, withPopularity, withAdded, emptyMessage = '
               <td className="px-3 py-1.5">{clock(t.durationMs)}</td>
               {withPopularity && <td className="px-3 py-1.5">{t.popularity ?? '—'}</td>}
               {withAdded && <td className="px-3 py-1.5">{t.addedAt ? new Date(t.addedAt).toLocaleDateString('es') : '—'}</td>}
+              {onRemoveTrack && (
+                <td className="px-3 py-1.5 text-right">
+                  <button type="button" className="btn" aria-label={`Quitar de la lista: ${t.title}`} onClick={() => onRemoveTrack(t)}>
+                    Quitar
+                  </button>
+                </td>
+              )}
             </tr>
           ))}
         </tbody>

@@ -10,6 +10,7 @@ const render = (sourceId: string) =>
       initial={{ ...createDemoData().smartPlaylists[0], sourceId }}
       sources={[{ id: LIKED_ID, name: 'Canciones que te gustan', total: 1 }]}
       provider={createDemoProvider(createDemoLibrary, () => {})}
+      revision={0}
       withPopularity={false}
       onSave={() => {}}
       onCancel={() => {}}

@@ -9,6 +9,7 @@ interface Props {
   initial?: SmartPlaylist;
   sources: PlaylistInfo[];
   provider: MusicProvider;
+  revision: number;
   withPopularity: boolean;
   onSave(list: SmartPlaylist): void;
   onCancel(): void;
@@ -17,7 +18,7 @@ interface Props {
 const hasValue = (rule: RuleNode): boolean =>
   'rules' in rule ? rule.rules.some(hasValue) : Boolean(rule.value.trim() || (rule.op === 'between' && rule.value2?.trim()));
 
-export function RuleBuilder({ initial, sources, provider, withPopularity, onSave, onCancel }: Props) {
+export function RuleBuilder({ initial, sources, provider, revision, withPopularity, onSave, onCancel }: Props) {
   const [list, setList] = useState<SmartPlaylist>(
     () =>
       initial ?? {
@@ -51,7 +52,7 @@ export function RuleBuilder({ initial, sources, provider, withPopularity, onSave
       (e: Error) => !cancelled && setLoaded({ id, tracks: [], error: e.message }),
     );
     return () => void (cancelled = true);
-  }, [list.sourceId, provider, version]);
+  }, [list.sourceId, provider, version, revision]);
 
   const source = loaded?.id === list.sourceId ? loaded : null;
   const hasRuleValue = list.rules.some(hasValue);
