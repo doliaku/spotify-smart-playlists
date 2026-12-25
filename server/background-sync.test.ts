@@ -21,7 +21,8 @@ function spotifyMock() {
     blocked: false,
     profileBlocked: false,
     refreshedUser: 'lucas',
-    rejectAccess: false,
+    rejectAccess: '',
+    expiresIn: 3600,
     revoke: false,
     setSource(tracks: string[]) {
       source = tracks;
@@ -32,12 +33,16 @@ function spotifyMock() {
       const method = init?.method ?? 'GET';
       mock.calls++;
       if (url.hostname === 'accounts.spotify.com' && url.pathname === '/api/token') {
-        mock.refreshes.push((init?.body as URLSearchParams).get('refresh_token')!);
-        if (mock.revoke) return json({ error: 'invalid_grant' }, 400);
+        const body = init?.body as URLSearchParams;
+        const token = body.get('refresh_token')!;
+        mock.refreshes.push(token);
+        if (mock.revoke || (token === 'other-app-refresh' && body.get('client_id') !== 'other-client')) {
+          return json({ error: 'invalid_grant' }, 400);
+        }
         const version = mock.refreshes.length;
-        return json({ access_token: `access-${version}`, refresh_token: `refresh-${version}`, expires_in: 3600 });
+        return json({ access_token: `access-${version}`, refresh_token: `refresh-${version}`, expires_in: mock.expiresIn });
       }
-      if (mock.rejectAccess && new Headers(init?.headers).get('Authorization') === 'Bearer first') {
+      if (mock.rejectAccess && new Headers(init?.headers).get('Authorization') === `Bearer ${mock.rejectAccess}`) {
         return json({ error: { message: 'Expired' } }, 401);
       }
       if (url.pathname === '/v1/me') {
@@ -135,12 +140,14 @@ describe('server-only Spotify sync', () => {
   }
 
   beforeEach(() => {
+    vi.stubEnv('SPOTIFY_CLIENT_ID', undefined);
     dataDir = mkdtempSync(path.join(tmpdir(), 'smart-playlists-'));
     spotify = spotifyMock();
     sessionKey = '';
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     await close?.();
     rmSync(dataDir, { recursive: true, force: true });
   });
@@ -166,7 +173,7 @@ describe('server-only Spotify sync', () => {
     });
     expect(saved()).toMatchObject({
       lastRun: expect.any(String),
-      tokens: { refreshToken: 'initial-refresh' },
+      tokens: { refreshToken: 'refresh-1' },
       smartPlaylists: [{ targetId: 'target-1', trackCount: 2, lastSync: expect.any(String) }],
     });
     expect(saved().sessionHash).not.toBe(sessionKey);
@@ -186,20 +193,22 @@ describe('server-only Spotify sync', () => {
 
   it('refreshes near expiry and on concurrent Spotify 401s, and persists token rotation', async () => {
     await listen(false);
-    await connect(Date.now() + 30_000);
-    expect(await (await api('auth/token')).json()).toMatchObject({ accessToken: 'access-1' });
-    expect(saved().tokens.refreshToken).toBe('refresh-1');
-    expect(spotify.refreshes).toEqual(['initial-refresh']);
+    spotify.expiresIn = 30;
+    await connect();
+    spotify.expiresIn = 3600;
+    expect(await (await api('auth/token')).json()).toMatchObject({ accessToken: 'access-2' });
+    expect(saved().tokens.refreshToken).toBe('refresh-2');
+    expect(spotify.refreshes).toEqual(['initial-refresh', 'refresh-1']);
 
     await connect();
-    spotify.rejectAccess = true;
+    spotify.rejectAccess = 'access-3';
     expect((await api('smart-playlists', 'PUT', { smartPlaylists: [list] })).status).toBe(200);
     await Promise.all([api('sync', 'POST', { force: true }), api('sync', 'POST')]);
-    expect(spotify.refreshes).toEqual(['initial-refresh', 'initial-refresh']);
-    expect(saved().tokens.refreshToken).toBe('refresh-2');
+    expect(spotify.refreshes).toEqual(['initial-refresh', 'refresh-1', 'initial-refresh', 'refresh-3']);
+    expect(saved().tokens.refreshToken).toBe('refresh-4');
     expect(spotify.targets.size).toBe(1);
-    expect(await (await api('auth/token?force=1')).json()).toMatchObject({ accessToken: 'access-3' });
-    expect(spotify.refreshes.at(-1)).toBe('refresh-2');
+    expect(await (await api('auth/token?force=1')).json()).toMatchObject({ accessToken: 'access-5' });
+    expect(spotify.refreshes.at(-1)).toBe('refresh-4');
   });
 
   it('records invalid_grant and does not continue syncing after logout', async () => {
@@ -234,16 +243,16 @@ describe('server-only Spotify sync', () => {
     spotify.profileBlocked = true;
     const failed = await api('auth/token?force=1');
     expect(failed.ok).toBe(false);
-    expect(await failed.text()).not.toContain('access-1');
-    expect(saved().tokens).toMatchObject({ refreshToken: 'refresh-1', pendingVerification: true });
+    expect(await failed.text()).not.toContain('access-2');
+    expect(saved().tokens).toMatchObject({ refreshToken: 'refresh-2', pendingVerification: true });
     await close?.();
     await listen(false);
 
     spotify.profileBlocked = false;
-    expect(await (await api('auth/token')).json()).toMatchObject({ accessToken: 'access-1' });
+    expect(await (await api('auth/token')).json()).toMatchObject({ accessToken: 'access-2' });
     expect(saved().tokens).not.toHaveProperty('pendingVerification');
-    expect(await (await api('auth/token?force=1')).json()).toMatchObject({ accessToken: 'access-2' });
-    expect(spotify.refreshes).toEqual(['initial-refresh', 'refresh-1']);
+    expect(await (await api('auth/token?force=1')).json()).toMatchObject({ accessToken: 'access-3' });
+    expect(spotify.refreshes).toEqual(['initial-refresh', 'refresh-1', 'refresh-2']);
 
     spotify.refreshedUser = 'other-account';
     expect((await api('auth/token?force=1')).status).toBe(401);
@@ -267,6 +276,30 @@ describe('server-only Spotify sync', () => {
     await close?.();
     await listen(false);
     expect((await api('state')).status).toBe(401);
+  });
+
+  it('rejects a different Spotify Client ID before verification when the server is configured', async () => {
+    await listen(false);
+    vi.stubEnv('SPOTIFY_CLIENT_ID', 'client');
+    expect((await api('auth/session', 'POST', { ...tokens(), clientId: 'other-client' })).status).toBe(403);
+    expect(spotify.calls).toBe(0);
+    expect((await api('auth/session', 'POST', { ...tokens(), refreshToken: 'other-app-refresh' })).status).toBe(401);
+    await connect();
+    expect(saved().clientId).toBe('client');
+  });
+
+  it('retains an account’s Client ID restriction after logout and restart', async () => {
+    await listen(false);
+    await connect();
+    expect((await api('smart-playlists', 'PUT', { smartPlaylists: [list] })).status).toBe(200);
+    expect((await api('auth/session', 'DELETE')).status).toBe(204);
+    await close?.();
+    await listen(false);
+    const wrongApp = await api('auth/session', 'POST', { ...tokens(), clientId: 'other-client' });
+    expect(wrongApp.status).toBe(403);
+    expect(await wrongApp.json()).not.toHaveProperty('smartPlaylists');
+    await connect();
+    expect(await (await api('state')).json()).toMatchObject({ smartPlaylists: [{ id: list.id }] });
   });
 
   it('requires the session key, validates definitions, and preserves managed data unless recreating', async () => {

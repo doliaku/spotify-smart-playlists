@@ -12,6 +12,7 @@ export class ApiError extends Error {
 
 const hash = (key) => createHash('sha256').update(key).digest('hex');
 const reconnect = 'Sesión de Spotify cerrada. Vuelve a conectar.';
+const wrongClient = () => new ApiError(403, 'Esta cuenta debe conectarse con el mismo Client ID de Spotify.');
 const expired = (tokens) => tokens.expiresAt <= Date.now() + 60_000;
 const managed = ['targetId', 'lastSync', 'trackCount', 'error'];
 
@@ -197,17 +198,13 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
       await Promise.allSettled([...locks.values(), ...refreshing.values()]);
     },
     async register(tokens) {
-      let verified = tokens;
+      if (process.env.SPOTIFY_CLIENT_ID && process.env.SPOTIFY_CLIENT_ID !== tokens.clientId) throw wrongClient();
+      let verified;
       let user;
-      let refreshed = false;
       try {
-        user = await createSpotifyProvider(async (force) => {
-          if (!refreshed && (force || verified.expiresAt <= Date.now())) {
-            verified = await refresh(verified);
-            refreshed = true;
-          }
-          return verified.accessToken;
-        }, spotifyFetch).getUser();
+        // Spotify's token endpoint checks that the refresh token was issued to this Client ID.
+        verified = await refresh(tokens);
+        user = await createSpotifyProvider(async () => verified.accessToken, spotifyFetch).getUser();
       } catch (error) {
         if (error instanceof ApiError) throw error;
         throw error.status === 401 ? new ApiError(401, reconnect) : new ApiError(502, 'No se pudo verificar la cuenta de Spotify.');
@@ -218,7 +215,9 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
       const account = await exclusive(user.id, async () => {
         await refreshing.get(user.id)?.catch(() => {});
         const current = accounts.get(user.id) ?? { smartPlaylists: [], log: [] };
-        Object.assign(current, { user, tokens: verified, sessionHash: hash(sessionKey) });
+        const clientId = current.clientId ?? current.tokens?.clientId;
+        if (clientId && clientId !== tokens.clientId) throw wrongClient();
+        Object.assign(current, { user, clientId: tokens.clientId, tokens: verified, sessionHash: hash(sessionKey) });
         delete current.lastError;
         accounts.set(user.id, current);
         providers.delete(user.id);
@@ -231,7 +230,8 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
     async remove(account, authorization) {
       await exclusive(account.user.id, () => {
         authorize(authorization, account.user.id);
-        const { tokens, sessionHash } = account;
+        const { tokens, sessionHash, clientId } = account;
+        if (!clientId && tokens) account.clientId = tokens.clientId;
         delete account.tokens;
         delete account.sessionHash;
         try {
@@ -239,6 +239,7 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
         } catch (error) {
           if (tokens) account.tokens = tokens;
           account.sessionHash = sessionHash;
+          if (!clientId) delete account.clientId;
           throw error;
         }
         providers.delete(account.user.id);
