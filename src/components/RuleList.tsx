@@ -34,7 +34,7 @@ function RuleRow({ rule, withPopularity, removable, onChange, onRemove }: {
   const invalid = rule.value.trim() !== '' && (rule.op !== 'between' || rule.value2) && !isRuleComplete(rule);
 
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2 max-sm:grid max-sm:grid-cols-2 max-sm:rounded-lg max-sm:border max-sm:border-line max-sm:p-2">
       <select className="field" aria-label="Campo" value={rule.field} onChange={(e) => change(fieldDefaults(e.target.value as Rule['field']))}>
         {Object.entries(FIELD_LABELS)
           .filter(([field]) => withPopularity || field !== 'popularity')
@@ -61,42 +61,44 @@ function RuleRow({ rule, withPopularity, removable, onChange, onRemove }: {
           </option>
         ))}
       </select>
-      <input
-        className="field w-44 flex-1"
-        aria-label="Valor"
-        type={type}
-        inputMode={relative ? 'numeric' : undefined}
-        list={rule.field === 'artist' ? 'artists' : undefined}
-        value={rule.value}
-        placeholder={relative ? '30' : placeholder(rule.field)}
-        onChange={(e) => change({ value: e.target.value })}
-      />
-      {relative && (
-        <select className="field" aria-label="Unidad" value={rule.value2 || 'days'} onChange={(e) => change({ value2: e.target.value })}>
-          {Object.entries(DATE_UNITS).map(([unit, label]) => (
-            <option key={unit} value={unit}>
-              {label}
-            </option>
-          ))}
-        </select>
-      )}
-      {rule.op === 'between' && (
-        <>
-          <span className="text-sm">y</span>
-          <input
-            className="field w-36"
-            aria-label="Valor final"
-            type={type}
-            value={rule.value2 ?? ''}
-            placeholder={rule.field === 'year' ? '1989' : placeholder(rule.field)}
-            onChange={(e) => change({ value2: e.target.value })}
-          />
-        </>
-      )}
-      <button type="button" className="btn" aria-label="Quitar regla" disabled={!removable} onClick={onRemove}>
-        −
-      </button>
-      {invalid && <span className="w-full text-xs text-amber-300">{FORMAT_HINTS[rule.field]}</span>}
+      <div className="max-sm:col-span-2 max-sm:flex max-sm:flex-wrap max-sm:items-center max-sm:gap-2 sm:contents">
+        <input
+          className="field w-44 flex-1"
+          aria-label="Valor"
+          type={type}
+          inputMode={relative ? 'numeric' : undefined}
+          list={rule.field === 'artist' ? 'artists' : undefined}
+          value={rule.value}
+          placeholder={relative ? '30' : placeholder(rule.field)}
+          onChange={(e) => change({ value: e.target.value })}
+        />
+        {relative && (
+          <select className="field" aria-label="Unidad" value={rule.value2 || 'days'} onChange={(e) => change({ value2: e.target.value })}>
+            {Object.entries(DATE_UNITS).map(([unit, label]) => (
+              <option key={unit} value={unit}>
+                {label}
+              </option>
+            ))}
+          </select>
+        )}
+        {rule.op === 'between' && (
+          <>
+            <span className="text-sm">y</span>
+            <input
+              className="field w-36 max-sm:flex-1"
+              aria-label="Valor final"
+              type={type}
+              value={rule.value2 ?? ''}
+              placeholder={rule.field === 'year' ? '1989' : placeholder(rule.field)}
+              onChange={(e) => change({ value2: e.target.value })}
+            />
+          </>
+        )}
+        <button type="button" className="btn max-sm:shrink-0" aria-label="Quitar regla" disabled={!removable} onClick={onRemove}>
+          −
+        </button>
+      </div>
+      {invalid && <span className="w-full text-xs text-amber-300 max-sm:col-span-2">{FORMAT_HINTS[rule.field]}</span>}
     </div>
   );
 }
@@ -133,7 +135,7 @@ export function RuleList({ match, rules, withPopularity, nested, onChange }: Pro
 
       {rules.map((rule) =>
         'rules' in rule ? (
-          <div key={rule.id} role="group" aria-label="Grupo de reglas" className="space-y-2 rounded-lg border border-line p-3">
+          <div key={rule.id} role="group" aria-label="Grupo de reglas" className="space-y-2 rounded-lg border border-line p-3 max-sm:p-2">
             <RuleList match={rule.match} rules={rule.rules} withPopularity={withPopularity} nested onChange={(patch) => replace({ ...rule, ...patch })} />
             <button type="button" className="btn" disabled={!nested && rules.length === 1} onClick={() => remove(rule.id)}>
               Quitar grupo

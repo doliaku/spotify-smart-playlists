@@ -65,6 +65,7 @@ export function RuleBuilder({ initial, sources, provider, revision, withPopulari
   const hasSource = sources.some((s) => s.id === list.sourceId);
   const badLimit = limitText !== '' && parseLimit(limitText, list.limitUnit) === null;
   const valid = complete && list.name.trim() !== '' && hasSource && !badLimit;
+  const focusName = typeof window !== 'undefined' && window.matchMedia('(min-width: 64rem)').matches;
 
   return (
     <form
@@ -75,13 +76,13 @@ export function RuleBuilder({ initial, sources, provider, revision, withPopulari
       }}
     >
       <h2 className="text-2xl font-bold">{initial ? 'Editar' : 'Nueva'} playlist inteligente</h2>
-      <div className="space-y-4 rounded-xl border border-line bg-panel p-4">
-        <div className="flex flex-wrap gap-4">
-          <label className="flex flex-1 flex-col gap-1 text-xs text-neutral-400">
+      <div className="space-y-4 rounded-xl border border-line bg-panel p-4 max-sm:space-y-3 max-sm:p-3">
+        <div className="flex flex-wrap gap-4 max-sm:flex-col">
+          <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-neutral-400">
             Nombre
-            <input className="field" value={list.name} onChange={(e) => change({ name: e.target.value })} placeholder="Charly en los 80" autoFocus />
+            <input className="field" value={list.name} onChange={(e) => change({ name: e.target.value })} placeholder="Charly en los 80" autoFocus={focusName} />
           </label>
-          <label className="flex flex-1 flex-col gap-1 text-xs text-neutral-400">
+          <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-neutral-400">
             Lista origen
             <select className="field" value={list.sourceId} onChange={(e) => change({ sourceId: e.target.value })}>
               {!hasSource && (
@@ -107,7 +108,7 @@ export function RuleBuilder({ initial, sources, provider, revision, withPopulari
 
         <div className="flex flex-wrap items-center gap-2 border-t border-line pt-4 text-sm">
           Ordenar por
-          <select className="field" aria-label="Orden" value={list.sort} onChange={(e) => change({ sort: e.target.value as SortKey })}>
+          <select className="field max-sm:w-full" aria-label="Orden" value={list.sort} onChange={(e) => change({ sort: e.target.value as SortKey })}>
             {Object.entries(SORT_LABELS)
               .filter(([key]) => withPopularity || key !== 'popularity')
               .map(([key, label]) => (
@@ -116,7 +117,7 @@ export function RuleBuilder({ initial, sources, provider, revision, withPopulari
                 </option>
               ))}
           </select>
-          <span className="ml-3">Limitar a</span>
+          <span className="sm:ml-3">Limitar a</span>
           <input
             className="field w-24"
             type="number"

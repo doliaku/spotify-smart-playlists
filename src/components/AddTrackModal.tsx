@@ -101,7 +101,10 @@ export function AddTrackModal({ library, smart, initialPlaylistId, preferredSmar
         {selected === CUSTOM && (
           <div className="grid grid-cols-2 gap-2">
             {fields.map(([key, label]) => (
-              <input key={key} className="field" aria-label={label} placeholder={label} value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} />
+              <label key={key} className={`max-sm:flex max-sm:min-w-0 max-sm:flex-col max-sm:gap-1 sm:contents ${key === 'year' || key === 'duration' ? '' : 'max-sm:col-span-2'}`}>
+                <span className="text-xs text-neutral-400 sm:sr-only">{label}</span>
+                <input className="field max-sm:placeholder:text-transparent" placeholder={label} value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} />
+              </label>
             ))}
           </div>
         )}
