@@ -170,6 +170,18 @@ describe('limits and sorting', () => {
     expect(run(tracks, { rules, sort: 'durationDesc' })).toEqual(['c', 'b', 'a']);
   });
 
+  it('dates a repeated track by its latest copy', () => {
+    const repeated = [
+      added('a', new Date(2025, 0, 1)),
+      added('b', new Date(2026, 1, 1)),
+      added('a', new Date(2026, 2, 30)),
+      track('a'),
+    ];
+    expect(run(repeated, { rules: [rule('added', 'inLast', '7', 'days')] })).toEqual(['a']);
+    expect(run(repeated, { rules, sort: 'addedDesc' })).toEqual(['a', 'b']);
+    expect(run(repeated, { rules })).toEqual(['a', 'b']);
+  });
+
   it('limits by total time without going over', () => {
     const by = (limit: number, limitUnit: Criteria['limitUnit']) => run(tracks, { rules, limit, limitUnit });
     expect(by(54, 'minutes')).toEqual(['b', 'c']);
