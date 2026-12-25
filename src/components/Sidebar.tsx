@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import type { PlaylistInfo, SmartPlaylist } from '../lib/types';
 import { LIKED_ID } from '../lib/types';
 
@@ -16,7 +16,11 @@ interface Props {
 export function Sidebar({ sources, smart, selection, canCreate, onSelect, onNew }: Props) {
   const [expanded, setExpanded] = useState(false);
   const listsId = useId();
+  const toggleButton = useRef<HTMLButtonElement>(null);
   const choose = (action: () => void) => {
+    if (expanded && toggleButton.current?.getClientRects().length) {
+      toggleButton.current.focus({ preventScroll: true });
+    }
     setExpanded(false);
     action();
   };
@@ -40,7 +44,7 @@ export function Sidebar({ sources, smart, selection, canCreate, onSelect, onNew 
   return (
     <nav className="shrink-0 overflow-y-auto border-b border-line bg-panel p-3 lg:w-64 lg:border-r lg:border-b-0">
       <div className="flex gap-2 lg:hidden">
-        <button className="btn flex-1" aria-expanded={expanded} aria-controls={listsId} onClick={() => setExpanded(!expanded)}>
+        <button ref={toggleButton} className="btn flex-1" aria-expanded={expanded} aria-controls={listsId} onClick={() => setExpanded(!expanded)}>
           Listas <span aria-hidden="true">{expanded ? '▴' : '▾'}</span>
         </button>
         <a className="btn flex-1" href="#activity" onClick={() => setExpanded(false)}>Actividad</a>
