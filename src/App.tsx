@@ -11,6 +11,7 @@ import {
   syncSpotifyLists, updateSpotifyLists,
   type SpotifyDefinition, type SpotifyState,
 } from './lib/auth';
+import { readCover, removeCover, uploadCovers, writeCover, type Cover } from './lib/cover';
 import { addToDemoPlaylist, createDemoData, createDemoLibrary, createDemoProvider, type DemoLibrary } from './lib/demo';
 import { describeCriteria } from './lib/labels';
 import { expiredSession, rateLimited, rejectedClient, SpotifyError } from './lib/errors';
@@ -335,6 +336,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
   const emptyLibrary = mode === 'spotify' && playlists.length === 1 && playlists[0].id === LIKED_ID && playlists[0].total === 0;
   const syncPaused = Boolean(sessionError || rateLimitUntil);
   const shownId = selected ? selected.targetId : source?.id;
+  const selectedCover = selected && readCover(selected.id);
 
   useEffect(() => {
     if (!shownId || syncing || syncPaused || !playlists.some((p) => p.id === shownId)) return;
@@ -345,6 +347,33 @@ export default function App({ loginError }: { loginError: Error | null }) {
     );
     return () => void (cancelled = true);
   }, [shownId, provider, revision, syncing, syncPaused, playlists, handleError]);
+
+  const [coverSaves, setCoverSaves] = useState(0);
+  const [coverError, setCoverError] = useState('');
+  const coverAttempts = useRef(new Set<string>());
+
+  useEffect(() => setCoverError(''), [mode, session]);
+
+  // A new playlist gets its ID from the first sync, so covers wait here until there is one.
+  useEffect(() => {
+    if (mode !== 'spotify' || syncPaused) return;
+    let cancelled = false;
+    uploadCovers(smart, spotify, session, coverAttempts.current).then(
+      (problem) => !cancelled && problem !== undefined && setCoverError(problem),
+      (e) => !cancelled && setCoverError(asError(e).message),
+    );
+    return () => void (cancelled = true);
+  }, [mode, session, spotify, smart, syncPaused, coverSaves, lastRun]);
+
+  const keepCover = (id: string, cover?: Cover) => {
+    if (!cover) return;
+    try {
+      writeCover(id, cover);
+      setCoverSaves((n) => n + 1);
+    } catch {
+      setCoverError('No queda espacio en el navegador para guardar la portada.');
+    }
+  };
 
   const switchMode = (next: Mode) => {
     recovery.current = { expired: false, until: 0 };
@@ -393,10 +422,11 @@ export default function App({ loginError }: { loginError: Error | null }) {
 
   const viewDemo = () => hasRejectedSession() ? void disconnectSpotify() : switchMode('demo');
 
-  const saveSmart = (list: SmartPlaylist) => {
+  const saveSmart = (list: SmartPlaylist, cover?: Cover) => {
     if (!dataKey) return;
     if (mode === 'spotify') {
       if (!editor || savingEditor.current || recovery.current.expired || recovery.current.until) return;
+      keepCover(list.id, cover);
       savingEditor.current = editor;
       setSavingSpotify(true);
       void finishSpotifySave(
@@ -416,6 +446,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
       });
       return;
     }
+    keepCover(list.id, cover);
     updateData(dataKey, (d) => ({
       ...d,
       smartPlaylists: d.smartPlaylists.some((s) => s.id === list.id)
@@ -435,6 +466,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
   const removeSmart = (list: SmartPlaylist) => {
     const keep = mode === 'spotify' ? ' La playlist ya creada en Spotify no se borra; solo deja de actualizarse.' : '';
     if (!dataKey || !window.confirm(`¿Eliminar la playlist inteligente “${list.name}”?${keep}`)) return;
+    removeCover(list.id);
     if (mode === 'spotify') {
       syncSpotify(false, (lists) => lists.filter((s) => s.id !== list.id));
       return;
@@ -481,6 +513,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
     if (!window.confirm('¿Volver los datos de demostración al estado inicial?')) return;
     save(DEMO_LIBRARY_KEY, createDemoLibrary());
     save('data.demo', createDemoData());
+    createDemoData().smartPlaylists.forEach((s) => removeCover(s.id));
     setEditing(null);
     setSelection({ kind: 'smart', id: 'sample-soda-80' });
     refresh();
@@ -579,6 +612,11 @@ export default function App({ loginError }: { loginError: Error | null }) {
           {error}
         </div>
       )}
+      {mode === 'spotify' && coverError && !syncPaused && (
+        <div role="status" className="border-b border-amber-900 bg-amber-950 px-4 py-2 text-sm text-amber-200">
+          {coverError}
+        </div>
+      )}
       {mode === 'spotify' && spotifyState?.playCountsError && !error && !syncPaused && (
         <div role="status" className="border-b border-amber-900 bg-amber-950 px-4 py-2 text-sm text-amber-200">
           {spotifyState.playCountsError}
@@ -616,6 +654,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
           ) : selected || source ? (
             <>
               <div className="mb-4 flex flex-wrap items-end gap-3">
+                {selectedCover && <img src={selectedCover.image} alt="Portada" className="size-20 rounded-md object-cover" />}
                 <div className="min-w-0 flex-1 max-sm:basis-full max-sm:[overflow-wrap:anywhere]">
                   <p className="text-xs uppercase tracking-widest text-neutral-500">
                     {selected ? '⚙ Playlist inteligente' : 'Lista origen'}

@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
+import { eraLabel, readCover, suggestedSearch, type Cover } from '../lib/cover';
 import { SpotifyError } from '../lib/errors';
 import { LIMIT_UNITS, SORT_LABELS } from '../lib/labels';
 import { attachPlayCounts, type PlayHistory } from '../lib/plays';
 import { completeRules, evaluate, isRuleComplete, parseLimit, ruleNeeds } from '../lib/rules';
 import type { LimitUnit, MusicProvider, PlaylistInfo, SmartPlaylist, SortKey, Track, RuleNode } from '../lib/types';
+import { CoverPicker, type CoverChoice } from './CoverPicker';
 import { newRule, RuleList } from './RuleList';
 import { TrackTable } from './TrackTable';
 
@@ -17,7 +19,7 @@ interface Props {
   onLoadError?(error: unknown): void;
   revision: number;
   withPopularity: boolean;
-  onSave(list: SmartPlaylist): void;
+  onSave(list: SmartPlaylist, cover?: Cover): void;
   onCancel(): void;
 }
 
@@ -39,6 +41,8 @@ export function RuleBuilder({ initial, sources, provider, playCounts, playCounts
   );
   const [loaded, setLoaded] = useState<{ id: string; tracks: Track[]; error?: string } | null>(null);
   const [enriched, setEnriched] = useState<{ from: object; needs: string; tracks: Track[]; error?: string } | null>(null);
+  const [savedCover] = useState(() => (initial ? readCover(initial.id) : null));
+  const [{ cover, busy: coverBusy }, setCover] = useState<CoverChoice>({ busy: false });
   const change = (patch: Partial<SmartPlaylist>) => setList((l) => ({ ...l, ...patch }));
   // Kept as typed: "0." on the way to "0.5" is not a limit yet.
   const [limitText, setLimitText] = useState(() => String(list.limit ?? ''));
@@ -99,6 +103,7 @@ export function RuleBuilder({ initial, sources, provider, playCounts, playCounts
   const hasSource = sources.some((s) => s.id === list.sourceId);
   const badLimit = limitText !== '' && parseLimit(limitText, list.limitUnit) === null;
   const valid = complete && list.name.trim() !== '' && hasSource && !badLimit;
+  const era = eraLabel({ match: list.match, rules: completeRules(list.rules) }, preview);
   const focusName = typeof window !== 'undefined' && window.matchMedia('(min-width: 64rem)').matches;
 
   return (
@@ -106,7 +111,7 @@ export function RuleBuilder({ initial, sources, provider, playCounts, playCounts
       className="space-y-4"
       onSubmit={(e) => {
         e.preventDefault();
-        if (valid) onSave({ ...list, name: list.name.trim() });
+        if (valid && !coverBusy) onSave({ ...list, name: list.name.trim() }, cover);
       }}
     >
       <h2 className="text-2xl font-bold">{initial ? 'Editar' : 'Nueva'} playlist inteligente</h2>
@@ -189,8 +194,19 @@ export function RuleBuilder({ initial, sources, provider, playCounts, playCounts
         )}
       </div>
 
+      <CoverPicker
+        saved={savedCover}
+        title={list.name}
+        era={era}
+        tracks={source && !previewError ? preview : undefined}
+        failed={Boolean(previewError || paused)}
+        suggestion={suggestedSearch(list)}
+        artistImage={provider.artistImage}
+        onChange={setCover}
+      />
+
       <div className="flex flex-wrap items-center gap-3">
-        <button className="btn-primary" disabled={!valid}>
+        <button className="btn-primary" disabled={!valid || coverBusy}>
           {initial ? 'Guardar cambios' : 'Crear playlist'}
         </button>
         <button type="button" className="btn" onClick={onCancel}>

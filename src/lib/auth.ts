@@ -14,6 +14,7 @@ const SCOPES = [
   'playlist-modify-private',
   'user-top-read',
   'user-read-recently-played',
+  'ugc-image-upload',
 ].join(' ');
 
 const TOKENS_KEY = 'ssp.tokens';

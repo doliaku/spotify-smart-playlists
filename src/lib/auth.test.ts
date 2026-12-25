@@ -65,6 +65,7 @@ describe('GitHub Pages mode', () => {
     expect(redirectUri()).toBe(uri);
     expect(authorization.searchParams.get('redirect_uri')).toBe(uri);
     expect(authorization.searchParams.get('scope')?.split(' ')).toContain('user-read-recently-played');
+    expect(authorization.searchParams.get('scope')?.split(' ')).toContain('ugc-image-upload');
     fetcher.mockResolvedValueOnce(Response.json({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 }));
     await completeLogin(`?code=code&state=${authorization.searchParams.get('state')}`);
     expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://accounts.spotify.com/api/token', expect.anything());
