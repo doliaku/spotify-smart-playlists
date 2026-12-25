@@ -55,6 +55,7 @@ export function RuleBuilder({ initial, sources, provider, withPopularity, onSave
   const artists = useMemo(() => [...new Set(source?.tracks.flatMap((t) => t.artists))].sort(), [source]);
   const hasSource = sources.some((s) => s.id === list.sourceId);
   const valid = complete && list.name.trim() !== '' && hasSource;
+  const focusName = typeof window !== 'undefined' && window.matchMedia('(min-width: 64rem)').matches;
 
   return (
     <form
@@ -69,7 +70,7 @@ export function RuleBuilder({ initial, sources, provider, withPopularity, onSave
         <div className="flex flex-wrap gap-4 max-sm:flex-col">
           <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-neutral-400">
             Nombre
-            <input className="field" value={list.name} onChange={(e) => change({ name: e.target.value })} placeholder="Charly en los 80" autoFocus={window.matchMedia('(min-width: 64rem)').matches} />
+            <input className="field" value={list.name} onChange={(e) => change({ name: e.target.value })} placeholder="Charly en los 80" autoFocus={focusName} />
           </label>
           <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-neutral-400">
             Lista origen
