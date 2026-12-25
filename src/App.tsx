@@ -15,7 +15,7 @@ import { readCover, removeCover, uploadCovers, writeCover, type Cover } from './
 import { addToDemoPlaylist, createDemoData, createDemoLibrary, createDemoProvider, type DemoLibrary } from './lib/demo';
 import { describeCriteria } from './lib/labels';
 import { expiredSession, rateLimited, rejectedClient, SpotifyError } from './lib/errors';
-import { spotifyFetch } from './lib/pacing';
+import { cooldownStore, spotifyFetch } from './lib/pacing';
 import { createSpotifyProvider } from './lib/spotify';
 import { load, save } from './lib/storage';
 import { syncAll, type SyncHooks } from './lib/sync';
@@ -50,6 +50,9 @@ export function OpenInSpotify({ targetId }: { targetId: string }) {
     </a>
   );
 }
+
+const waitLabel = (seconds: number) =>
+  seconds < 120 ? `${seconds} s` : seconds < 7200 ? `${Math.ceil(seconds / 60)} min` : `${Math.ceil(seconds / 3600)} h`;
 
 export default function App({ loginError }: { loginError: Error | null }) {
   const [mode, setMode] = useState<Mode>(() =>
@@ -338,6 +341,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
   const syncPaused = Boolean(sessionError || rateLimitUntil);
   const shownId = selected ? selected.targetId : source?.id;
   const selectedCover = selected && readCover(selected.id);
+  const limit = rateLimitUntil ? cooldownStore.get() : undefined;
 
   useEffect(() => {
     if (!shownId || syncing || syncPaused || !playlists.some((p) => p.id === shownId)) return;
@@ -605,7 +609,13 @@ export default function App({ loginError }: { loginError: Error | null }) {
       )}
       {Boolean(rateLimitUntil) && (
         <div className="border-b border-amber-900 bg-amber-950 px-4 py-2 text-sm text-amber-200">
-          <span role="alert">Spotify limitó las solicitudes. Reintentando automáticamente</span> en {countdown} s…
+          <span role="alert">Spotify limitó las solicitudes. Reintentando automáticamente</span> en {waitLabel(countdown)}…
+          {limit && (
+            <span className="block text-xs text-amber-400">
+              Consulta frenada: {limit.path}
+              {!limit.told && ' · Spotify no dejó saber cuánto hay que esperar'}
+            </span>
+          )}
         </div>
       )}
       {error && !syncPaused && (
