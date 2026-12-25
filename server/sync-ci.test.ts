@@ -30,6 +30,7 @@ describe('scheduled sync', () => {
     const track = { type: 'track', id: 't', uri: 'spotify:track:t', name: 'Song live', duration_ms: 1000 };
     options.fetcher
       .mockResolvedValueOnce(Response.json({ access_token: 'ci-access', expires_in: 3600 }))
+      .mockResolvedValueOnce(Response.json({ id: 'ci-account' }))
       .mockResolvedValueOnce(Response.json({ items: [] }))
       .mockResolvedValueOnce(Response.json({ total: 1 }))
       .mockResolvedValueOnce(Response.json({ items: [{ id: 'target', name: 'Smart' }] }))
@@ -71,6 +72,7 @@ describe('scheduled sync', () => {
     const options = setup([list]);
     options.fetcher
       .mockResolvedValueOnce(Response.json({ access_token: 'ci-access', expires_in: 3600 }))
+      .mockResolvedValueOnce(Response.json({ id: 'ci-account' }))
       .mockResolvedValueOnce(Response.json({ items: [] }))
       .mockResolvedValueOnce(Response.json({ total: 1 }))
       .mockResolvedValueOnce(Response.json({ items: [] }));
@@ -90,13 +92,16 @@ describe('scheduled sync', () => {
       return saved;
     });
     options.write.mockImplementation(async (_file, data) => { saved = data; });
-    options.fetcher.mockImplementation(async (url) => String(url).includes('/api/token')
-      ? Response.json({ access_token: 'ci-access', expires_in: 3600 })
-      : Response.json({ items: [{ played_at, track: { id: 't', type: 'track', uri } }] }));
+    options.fetcher.mockImplementation(async (url) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/api/token') return Response.json({ access_token: 'ci-access', expires_in: 3600 });
+      if (path === '/v1/me') return Response.json({ id: 'ci-account' });
+      return Response.json({ items: [{ played_at, track: { id: 't', type: 'track', uri } }] });
+    });
     const args = { ...options, env: { ...env, PLAY_COUNTS_FILE: filename } };
     await runSync(args);
     expect(options.write).toHaveBeenCalledExactlyOnceWith(filename,
-      `${JSON.stringify({ counts: { [uri]: 1 }, seen: [`${played_at}|${uri}`] })}\n`, 'utf8');
+      `${JSON.stringify({ counts: { [uri]: 1 }, seen: [`${played_at}|${uri}`], userId: 'ci-account' })}\n`, 'utf8');
     await runSync(args);
     expect(options.write).toHaveBeenCalledTimes(1);
   });
@@ -105,9 +110,28 @@ describe('scheduled sync', () => {
     const options = setup([]);
     options.fetcher
       .mockResolvedValueOnce(Response.json({ access_token: 'ci-access', expires_in: 3600 }))
+      .mockResolvedValueOnce(Response.json({ id: 'ci-account' }))
       .mockResolvedValueOnce(Response.json({ error: { message: 'Insufficient client scope' } }, { status: 403 }));
     await runSync({ ...options, env });
     expect(options.log).toHaveBeenCalledWith(expect.stringContaining('user-read-recently-played'));
     expect(options.write).not.toHaveBeenCalled();
+  });
+
+  it('resets both counts and seen plays when scheduled credentials switch accounts', async () => {
+    const options = setup([]);
+    const uri = 'spotify:track:t';
+    const played_at = '2026-01-01T00:00:00.000Z';
+    const key = `${played_at}|${uri}`;
+    options.read.mockImplementation(async (file) => file === 'play-counts.json'
+      ? JSON.stringify({ counts: { [uri]: 7, 'spotify:track:old': 2 }, seen: [key], userId: 'previous-account' })
+      : '[]');
+    options.fetcher
+      .mockResolvedValueOnce(Response.json({ access_token: 'ci-access', expires_in: 3600 }))
+      .mockResolvedValueOnce(Response.json({ id: 'new-account' }))
+      .mockResolvedValueOnce(Response.json({ items: [{ played_at, track: { id: 't', type: 'track', uri } }] }));
+    await runSync({ ...options, env });
+    expect(options.fetcher).toHaveBeenNthCalledWith(2, 'https://api.spotify.com/v1/me', expect.anything());
+    expect(options.write).toHaveBeenCalledExactlyOnceWith('play-counts.json',
+      `${JSON.stringify({ counts: { [uri]: 1 }, seen: [key], userId: 'new-account' })}\n`, 'utf8');
   });
 });

@@ -85,6 +85,6 @@ sincronizar una copia de las reglas cada 30 minutos aunque la app esté cerrada.
 Para probar el artefacto localmente, ejecutá `npm run build:pages`. `npm run sync:ci` ejecuta la sincronización
 con las mismas variables de entorno; `SMART_PLAYLISTS_FILE` permite usar otro archivo de reglas.
 Las reproducciones se acumulan por separado en el navegador y en `play-counts.json` en GitHub Actions.
-El workflow guarda ese archivo en Git; no contiene credenciales, pero incluye URIs de temas y horarios de
-escucha que serán visibles si el repositorio es público. Para ejecuciones locales, `PLAY_COUNTS_FILE`
+El workflow guarda ese archivo en Git; no contiene credenciales, pero incluye el ID de la cuenta,
+URIs de temas y horarios de escucha que serán visibles si el repositorio es público. Para ejecuciones locales, `PLAY_COUNTS_FILE`
 permite cambiar la ruta del archivo.

@@ -6,19 +6,21 @@ const SEEN_LIMIT = 200;
 export interface PlayHistory {
   counts: Record<string, number>;
   seen: string[];
+  userId?: string;
 }
 
 export const emptyPlayHistory = (): PlayHistory => ({ counts: {}, seen: [] });
 
 export function normalizePlayHistory(raw: unknown): PlayHistory {
   if (!raw || typeof raw !== 'object') return emptyPlayHistory();
-  const { counts, seen } = raw as Partial<PlayHistory>;
+  const { counts, seen, userId } = raw as Partial<PlayHistory>;
   return {
     counts: Object.fromEntries(Object.entries(counts && typeof counts === 'object' && !Array.isArray(counts) ? counts : {})
       .filter(([uri, count]) => uri.startsWith('spotify:track:') && Number.isSafeInteger(count) && count >= 0)),
     seen: Array.isArray(seen) ? newest(new Set(seen.filter((key) =>
       typeof key === 'string' && key.includes('|spotify:track:') && Number.isFinite(playedTime(key)),
     ))) : [],
+    ...(typeof userId === 'string' && userId ? { userId } : {}),
   };
 }
 
@@ -40,7 +42,7 @@ export function recordPlays(history: PlayHistory, items: any[]): { history: Play
     counts[uri] = (counts[uri] ?? 0) + 1;
     added++;
   }
-  return { history: added ? { counts, seen: newest(seen) } : history, added };
+  return { history: added ? { ...history, counts, seen: newest(seen) } : history, added };
 }
 
 export const attachPlayCounts = (tracks: Track[], counts: PlayHistory['counts']) =>

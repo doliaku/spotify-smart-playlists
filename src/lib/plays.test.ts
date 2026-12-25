@@ -40,4 +40,11 @@ describe('play history', () => {
       seen: [false, 'not a key', key, key],
     })).toEqual({ counts: { [uri('a')]: 1 }, seen: [key] });
   });
+
+  it('preserves a valid owner when reading and adding plays', () => {
+    const history = normalizePlayHistory({ ...emptyPlayHistory(), userId: 'owner' });
+    expect(history.userId).toBe('owner');
+    expect(recordPlays(history, [event('a', 1)]).history.userId).toBe('owner');
+    expect(normalizePlayHistory({ ...history, userId: 1 })).not.toHaveProperty('userId');
+  });
 });

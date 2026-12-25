@@ -55,13 +55,22 @@ export async function runSync({
     get: () => playHistory,
     save: (history) => { playHistory = history; },
   });
+  const user = await provider.getUser();
+  if (typeof user.id !== 'string' || !user.id) {
+    throw new ConfigurationError('Spotify did not return a valid account ID.');
+  }
+  if (playHistory.userId && playHistory.userId !== user.id) {
+    playHistory = { ...emptyPlayHistory(), userId: user.id };
+  } else if (!playHistory.userId && (Object.keys(playHistory.counts).length || playHistory.seen.length)) {
+    playHistory = { ...playHistory, userId: user.id };
+  }
   try {
     await provider.recordRecentlyPlayed();
   } catch (error) {
     if (!(error instanceof SpotifyError) || error.code !== 'api_error' || error.status !== 403) throw error;
     log(error.message);
   }
-  if (playHistory !== original) await write(playCountsFile, `${JSON.stringify(playHistory)}\n`, 'utf8');
+  if (playHistory !== original) await write(playCountsFile, `${JSON.stringify({ ...playHistory, userId: user.id })}\n`, 'utf8');
   if (!lists.length) {
     log('No smart playlists configured; nothing to sync.');
     return;
