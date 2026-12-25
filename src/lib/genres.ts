@@ -6,7 +6,38 @@ const API = 'https://musicbrainz.org/ws/2';
 const USER_AGENT = 'spotify-smart-playlists/1.0 (https://github.com/doliaku/spotify-smart-playlists)';
 const ATTEMPTS = 15;
 
-export type GenreLookup = (artists: Map<string, string>) => Promise<Map<string, string[]>>;
+export type GenreLookup = (
+  artists: Map<string, string>,
+  /** Called with the answers so far, each time there are more. */
+  onProgress?: (known: Map<string, string[]>) => void,
+) => Promise<Map<string, string[]>>;
+
+/** Keeps answers between visits: artist id to when it was looked up and its genres. */
+export interface GenreStore {
+  load(): Record<string, [number, string[]]>;
+  save(entries: Record<string, [number, string[]]>): void;
+}
+
+const TTL_MS = 30 * 24 * 60 * 60_000;
+const STORE_KEY = 'ssp.genres';
+
+export const browserGenreStore = (): GenreStore | undefined =>
+  typeof window === 'undefined' || typeof localStorage === 'undefined' ? undefined : {
+    load() {
+      try {
+        return JSON.parse(localStorage.getItem(STORE_KEY) ?? '{}') ?? {};
+      } catch {
+        return {};
+      }
+    },
+    save(entries) {
+      try {
+        localStorage.setItem(STORE_KEY, JSON.stringify(entries));
+      } catch {
+        // No room left: the answers stay in memory.
+      }
+    },
+  };
 
 interface MbArtist {
   id: string;
@@ -28,8 +59,19 @@ function genresOf(artist: MbArtist | undefined): string[] {
 }
 
 /** Looks up genres by Spotify artist id (mapped to their name), remembering every answer. */
-export function createGenreLookup(fetcher: typeof fetch, gapMs = 1100): GenreLookup {
-  const known = new Map<string, string[]>();
+export function createGenreLookup(fetcher: typeof fetch, gapMs = 1100, store?: GenreStore): GenreLookup {
+  const fresh = Object.entries(store?.load() ?? {}).filter(([, [at]]) => Date.now() - at < TTL_MS);
+  const saved = Object.fromEntries(fresh);
+  const known = new Map<string, string[]>(fresh.map(([id, [, genres]]) => [id, genres]));
+  const listeners = new Set<() => void>();
+  const remember = (answers: [string, string[]][]) => {
+    for (const [id, genres] of answers) {
+      known.set(id, genres);
+      saved[id] = [Date.now(), genres];
+    }
+    store?.save(saved);
+    listeners.forEach((listener) => listener());
+  };
   let next = 0;
   let queue: Promise<unknown> = Promise.resolve();
 
@@ -66,30 +108,35 @@ export function createGenreLookup(fetcher: typeof fetch, gapMs = 1100): GenreLoo
       const mbids = [...new Set(linked.values())];
       if (mbids.length) {
         const found = new Map((await search(`arid:(${mbids.join(' OR ')})`)).artists?.map((a) => [a.id, a]));
-        for (const [id] of batch) {
+        remember(batch.flatMap(([id]) => {
           const mbid = linked.get(spotifyUrl(id));
-          if (mbid) known.set(id, genresOf(found.get(mbid)));
-        }
+          return mbid ? [[id, genresOf(found.get(mbid))]] : [];
+        }));
       }
       // Artists without a Spotify link are matched by name, only when no other artist shares it.
       for (const unlinked of chunks(batch.filter(([id]) => !linked.has(spotifyUrl(id))), 10)) {
         const { artists = [] } = await search(unlinked.map(([, name]) => quote(name)).join(' OR '));
-        for (const [id, name] of unlinked) {
+        remember(unlinked.map(([id, name]) => {
           const same = artists.filter((a) => normalize(a.name) === normalize(name));
-          known.set(id, genresOf(same.length === 1 ? same[0] : undefined));
-        }
+          return [id, genresOf(same.length === 1 ? same[0] : undefined)];
+        }));
       }
     }
   }
 
-  return (artists) => {
+  return (artists, onProgress) => {
+    const report = () => onProgress?.(new Map([...artists.keys()].flatMap((id) => (known.has(id) ? [[id, known.get(id)!]] : []))));
     const answer = () => new Map([...artists.keys()].map((id) => [id, known.get(id) ?? []]));
     // Nothing to ask: don't wait behind a slow lookup.
     if ([...artists.keys()].every((id) => known.has(id))) return Promise.resolve(answer());
+    if (onProgress) {
+      listeners.add(report);
+      report();
+    }
     const result = queue.then(async () => {
       await load([...artists].filter(([id]) => !known.has(id)));
       return answer();
-    });
+    }).finally(() => listeners.delete(report));
     queue = result.catch(() => {});
     return result;
   };

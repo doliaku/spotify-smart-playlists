@@ -1,6 +1,7 @@
 import { expiredSession, rateLimited, rejectedClient, retryAfterSeconds, SpotifyError, spotifyNetworkError } from './errors';
 import { normalizePlayHistory, type PlayHistory } from './plays';
-import { createSpotifyProvider } from './spotify';
+import { spotifyFetch } from './pacing';
+import { createSpotifyProvider, type CachedTracks } from './spotify';
 import { load, save } from './storage';
 import { syncAll } from './sync';
 
@@ -17,6 +18,7 @@ const SCOPES = [
   'ugc-image-upload',
 ].join(' ');
 
+const LIST_TTL_MS = 5_000;
 const TOKENS_KEY = 'ssp.tokens';
 const PENDING_KEY = 'ssp.pkce';
 
@@ -269,13 +271,46 @@ async function collectBrowserPlays(provider: ReturnType<typeof createSpotifyProv
 
 type BrowserData = ModeData & { lastRun?: string | null; playHistory?: PlayHistory };
 
+const TRACKS_PREFIX = 'ssp.tracks.v1.';
+const TRACKS_LIMIT = 1_500_000;
+
+/** Downloaded tracks, per account. The space is capped: the smart playlists live in the same storage. */
+function trackStore(account: () => string) {
+  const keyOf = (id: string) => `${TRACKS_PREFIX}${account()}.${id}`;
+  return {
+    get(id: string): CachedTracks | undefined {
+      if (!account()) return;
+      try {
+        return JSON.parse(localStorage.getItem(keyOf(id)) ?? 'null') ?? undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    set(id: string, entry: CachedTracks) {
+      if (!account()) return;
+      try {
+        const key = keyOf(id);
+        const value = JSON.stringify(entry);
+        localStorage.removeItem(key);
+        const stored = Object.keys(localStorage).filter((k) => k.startsWith(TRACKS_PREFIX));
+        const used = stored.reduce((sum, k) => sum + localStorage.getItem(k)!.length, 0);
+        if (used + value.length > TRACKS_LIMIT) stored.forEach((k) => localStorage.removeItem(k));
+        if (value.length <= TRACKS_LIMIT) localStorage.setItem(key, value);
+      } catch {
+        // No room left: the tracks stay in memory.
+      }
+    },
+  };
+}
+
 const readBrowserData = (key: string) => load<BrowserData>(key, () => ({ smartPlaylists: [], log: [] }));
 
 function makeBrowserSpotify(expected: string) {
-  let key: string;
+  let key = '';
+  let account: Promise<{ id: string; name: string }> | undefined;
   const provider = createSpotifyProvider(
     (force, rejectedToken) => getAccessToken(force, expected, rejectedToken),
-    undefined,
+    spotifyFetch,
     (rejectedToken) => {
       const saved = getTokens();
       if (getSession() === expected && saved && !('sessionKey' in saved) && saved.accessToken === rejectedToken) clearTokens();
@@ -288,27 +323,34 @@ function makeBrowserSpotify(expected: string) {
         save(key, { ...readBrowserData(key), playHistory });
       },
     },
+    { stored: trackStore(() => key), listTtlMs: LIST_TTL_MS },
   );
-  const user = provider.getUser().then((account) => {
-    if (!account?.id) throw new SpotifyError('api_error', 'Spotify no devolvió una cuenta válida.');
-    key = `data.spotify.${account.id}`;
-    return account;
+  const user = () => account ??= provider.getUser().then((found) => {
+    if (!found?.id) throw new SpotifyError('api_error', 'Spotify no devolvió una cuenta válida.');
+    key = `data.spotify.${found.id}`;
+    return found;
+  }).catch((error: unknown) => {
+    account = undefined;
+    throw error;
   });
   return { expected, provider, user };
 }
 
 let browserSpotify: ReturnType<typeof makeBrowserSpotify> | undefined;
 
+const browserFor = (expected: string) =>
+  browserSpotify?.expected === expected ? browserSpotify : (browserSpotify = makeBrowserSpotify(expected));
+
+/** In static mode the page and the sync share one provider, and with it what it already downloaded. */
+export const browserProvider = (expected: string) => browserFor(expected).provider;
+
 async function withBrowserState(
   expected: string,
   action: (context: { read: () => SpotifyState; write: (state: SpotifyState) => void; provider: ReturnType<typeof createSpotifyProvider> }) => SpotifyState | Promise<SpotifyState>,
 ): Promise<SpotifyState> {
   assertSession(expected);
-  const browser = browserSpotify?.expected === expected ? browserSpotify : (browserSpotify = makeBrowserSpotify(expected));
-  const user = await browser.user.catch((error: unknown) => {
-    if (browserSpotify === browser) browserSpotify = undefined;
-    throw error;
-  });
+  const browser = browserFor(expected);
+  const user = await browser.user();
   const key = `data.spotify.${user.id}`;
   const read = (): SpotifyState => {
     const { smartPlaylists, log, lastRun, playHistory } = readBrowserData(key);

@@ -79,3 +79,28 @@ describe('createGenreLookup', () => {
     await expect(failed.lookup(new Map([['a', 'X']]))).resolves.toEqual(new Map([['a', ['rock']]]));
   });
 });
+
+describe('kept and progressive genres', () => {
+  const respond = vi.fn(async (input: Parameters<typeof fetch>[0]) => new Response(JSON.stringify(
+    String(input).includes('/url?')
+      ? { urls: [] }
+      : { artists: [...decodeURIComponent(String(input)).matchAll(/artist:"(\w+)"/g)].map(([, name]) => ({ id: name, name, tags: [{ name: 'rock', count: 1 }] })) },
+  )));
+  const artists = new Map(Array.from({ length: 15 }, (_, i) => [`id${i}`, `Band${i}`]));
+
+  it('reports answers as they arrive and remembers them for 30 days', async () => {
+    let entries: Record<string, [number, string[]]> = {};
+    const store = { load: () => entries, save: (next: typeof entries) => { entries = { ...next }; } };
+    const sizes: number[] = [];
+    await createGenreLookup(respond, 0, store)(artists, (known) => sizes.push(known.size));
+    expect(sizes).toEqual([0, 10, 15]);
+
+    respond.mockClear();
+    expect((await createGenreLookup(respond, 0, store)(artists)).get('id3')).toEqual(['rock']);
+    expect(respond).not.toHaveBeenCalled();
+
+    entries = Object.fromEntries(Object.entries(entries).map(([id, [, genres]]) => [id, [Date.now() - 31 * 86_400_000, genres]]));
+    await createGenreLookup(respond, 0, store)(artists);
+    expect(respond).toHaveBeenCalled();
+  });
+});
