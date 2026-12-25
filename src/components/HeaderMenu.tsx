@@ -4,9 +4,11 @@ import { getStaticClientId, getStaticRefreshToken, getStaticSmartPlaylists } fro
 interface Props {
   session: string;
   busy: boolean;
+  /** Present while showing the Spotify account. */
+  account?: { disconnecting: boolean; onViewDemo(): void; onDisconnect(): void };
 }
 
-/** The hamburger menu with what GitHub Actions needs, shown while the browser holds any of it. */
+/** The hamburger menu: the account's actions and what GitHub Actions needs. Hidden while it would be empty. */
 export function HeaderMenu(props: Props) {
   const [open, setOpen] = useState(false);
   const [notice, setNotice] = useState('');
@@ -28,7 +30,7 @@ export function HeaderMenu(props: Props) {
     };
   }, [open]);
 
-  if (!getStaticClientId() && !getStaticRefreshToken(props.session)) return null;
+  if (!props.account && !getStaticClientId() && !getStaticRefreshToken(props.session)) return null;
 
   return (
     <div className="relative ml-auto" ref={root}>
@@ -42,12 +44,23 @@ export function HeaderMenu(props: Props) {
       >
         ☰
       </button>
-      {open && <MenuItems {...props} notice={notice} setNotice={setNotice} />}
+      {open && (
+        <MenuItems
+          {...props}
+          account={props.account && {
+            ...props.account,
+            onViewDemo: () => (setOpen(false), props.account!.onViewDemo()),
+            onDisconnect: () => (setOpen(false), props.account!.onDisconnect()),
+          }}
+          notice={notice}
+          setNotice={setNotice}
+        />
+      )}
     </div>
   );
 }
 
-export function MenuItems({ session, busy, notice, setNotice }: Props & { notice: string; setNotice(notice: string): void }) {
+export function MenuItems({ session, busy, account, notice, setNotice }: Props & { notice: string; setNotice(notice: string): void }) {
   const clientId = getStaticClientId();
   const hasToken = Boolean(getStaticRefreshToken(session));
 
@@ -112,6 +125,16 @@ export function MenuItems({ session, busy, notice, setNotice }: Props & { notice
             Copiar token de renovación
           </button>
           <button className="btn" type="button" onClick={download} disabled={busy}>Exportar reglas</button>
+        </>
+      )}
+      {account && (
+        <>
+          <button className="btn" type="button" onClick={account.onViewDemo} disabled={account.disconnecting}>
+            Ver demo
+          </button>
+          <button className="btn" type="button" onClick={account.onDisconnect} disabled={account.disconnecting}>
+            Desconectar
+          </button>
         </>
       )}
       <div role="status" className="empty:hidden">{notice}</div>
