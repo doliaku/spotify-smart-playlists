@@ -5,9 +5,9 @@ const clock = (ms: number) => {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 };
 
-export function TrackTable({ tracks, withPopularity }: { tracks: Track[]; withPopularity: boolean }) {
+export function TrackTable({ tracks, withPopularity, emptyMessage = 'Sin temas.' }: { tracks: Track[]; withPopularity: boolean; emptyMessage?: string }) {
   if (tracks.length === 0) {
-    return <p className="rounded-md border border-dashed border-line p-6 text-center text-sm text-neutral-500">Sin temas.</p>;
+    return <p className="rounded-md border border-dashed border-line p-6 text-center text-sm text-neutral-500">{emptyMessage}</p>;
   }
   return (
     <div className="overflow-x-auto rounded-md border border-line">
