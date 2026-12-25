@@ -17,7 +17,7 @@ body {
 }
 
 @utility btn {
-  @apply inline-flex cursor-pointer items-center justify-center gap-1 rounded-full border border-line bg-raised px-4 py-1.5 text-sm font-medium hover:border-neutral-500 disabled:cursor-not-allowed disabled:opacity-40;
+  @apply inline-flex cursor-pointer items-center justify-center gap-1 rounded-full border border-line bg-raised px-4 py-1.5 text-sm font-medium hover:border-neutral-500 disabled:cursor-not-allowed disabled:opacity-40 max-lg:min-h-11 max-lg:min-w-11;
 }
 
 @utility btn-primary {
@@ -25,5 +25,9 @@ body {
 }
 
 @utility field {
-  @apply min-w-0 rounded-md border border-line bg-base px-2.5 py-1.5 text-sm outline-none focus:border-accent;
+  @apply min-w-0 rounded-md border border-line bg-base px-2.5 py-1.5 text-sm outline-none focus:border-accent max-lg:min-h-11 max-lg:text-[1rem];
+}
+
+body:has([aria-modal='true']) {
+  @apply max-lg:overflow-hidden;
 }
