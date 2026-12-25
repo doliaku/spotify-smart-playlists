@@ -1,6 +1,6 @@
 import { clearTokens } from './auth';
 import { expiredSession, rateLimited, retryAfterSeconds, SpotifyError, spotifyNetworkError } from './errors';
-import { createGenreLookup } from './genres';
+import { browserGenreStore, createGenreLookup } from './genres';
 import { attachPlayCounts, recordPlays, type PlayHistory } from './plays';
 import { ruleNeeds } from './rules';
 import { LIKED_ID, type MusicProvider, type PlaylistInfo, type TopRange, type Track } from './types';
@@ -8,6 +8,12 @@ import { LIKED_ID, type MusicProvider, type PlaylistInfo, type TopRange, type Tr
 const API = 'https://api.spotify.com/v1';
 const TOP_TTL_MS = 10 * 60_000;
 const RECENT_TTL_MS = 60_000;
+
+export interface CachedTracks {
+  version: string;
+  tracks: Track[];
+  others: number;
+}
 const DESCRIPTION = 'Playlist inteligente. Se actualiza sola: los cambios hechos a mano se sobrescriben.';
 
 export { SpotifyError } from './errors';
@@ -48,11 +54,19 @@ export function createSpotifyProvider(
   invalidateSession: (rejectedToken: string) => void = () => {
     if (typeof localStorage !== 'undefined') clearTokens();
   },
-  lookupGenres = createGenreLookup(fetcher),
+  lookupGenres = createGenreLookup(fetcher, undefined, browserGenreStore()),
   playCounts?: { get(): PlayHistory; save(history: PlayHistory): void },
+  /** `stored` keeps tracks between visits; `listTtlMs` reuses a just-read playlist list. */
+  { stored, listTtlMs = 0 }: {
+    stored?: { get(id: string): CachedTracks | undefined; set(id: string, entry: CachedTracks): void };
+    listTtlMs?: number;
+  } = {},
 ): MusicProvider & { getUser(): Promise<{ id: string; name: string }>; recordRecentlyPlayed(force?: boolean): Promise<void> } {
   // Keeps idle polling cheap: tracks are only downloaded again when the version key changes.
-  const cache = new Map<string, { version: string; tracks: Track[] }>();
+  const cache = new Map<string, CachedTracks>();
+  // Callers that ask for the same thing at once share one download.
+  const pending = new Map<string, Promise<any>>();
+  let listed: { at: number; playlists: PlaylistInfo[] } | undefined;
   const snapshots = new Map<string, string>();
   const others = new Map<string, number>();
   let blockedUntil = 0;
@@ -166,13 +180,28 @@ export function createSpotifyProvider(
     return uris;
   }
 
-  async function withGenres(tracks: Track[]) {
+  function once<T>(key: string, load: () => Promise<T>): Promise<T> {
+    let promise = pending.get(key) as Promise<T> | undefined;
+    if (!promise) {
+      promise = load().finally(() => pending.delete(key));
+      pending.set(key, promise);
+    }
+    return promise;
+  }
+
+  async function withGenres(tracks: Track[], onProgress?: (tracks: Track[]) => void) {
     const artists = new Map<string, string>();
     for (const track of tracks) {
       track.artistIds?.forEach((id, i) => id && artists.set(id, track.artists[i]));
     }
-    const genres = await lookupGenres(artists);
-    return tracks.map((t) => ({ ...t, genres: [...new Set(t.artistIds?.flatMap((id) => genres.get(id) ?? []))] }));
+    const fill = (t: Track, genres: Map<string, string[]>) =>
+      ({ ...t, genres: [...new Set(t.artistIds?.flatMap((id) => genres.get(id) ?? []))] });
+    // Tracks still being looked up are left out, so they don't read as having no genre.
+    const genres = await (onProgress
+      ? lookupGenres(artists, (known) =>
+        onProgress(tracks.filter((t) => t.artistIds?.every((id) => !id || known.has(id))).map((t) => fill(t, known))))
+      : lookupGenres(artists));
+    return tracks.map((t) => fill(t, genres));
   }
 
   async function artistImage(artistId: string): Promise<string | undefined> {
@@ -267,38 +296,52 @@ export function createSpotifyProvider(
       return { id: me.id, name: me.display_name ?? me.id };
     },
 
-    async listPlaylists() {
-      const [liked, playlists] = [await call('/me/tracks?limit=1'), await allPages('/me/playlists?limit=50')];
-      const result: PlaylistInfo[] = [{ id: LIKED_ID, name: 'Canciones que te gustan', total: liked.total }];
-      for (const p of playlists) {
-        // Items of Spotify's own playlists are not readable.
-        if (!p || p.owner?.id === 'spotify') continue;
-        snapshots.set(p.id, p.snapshot_id);
-        result.push({ id: p.id, name: p.name, total: (p.items ?? p.tracks)?.total ?? 0, snapshotId: p.snapshot_id });
-      }
-      return result;
+    listPlaylists() {
+      return once('playlists', async () => {
+        if (listed && Date.now() - listed.at < listTtlMs) return [...listed.playlists];
+        const [liked, playlists] = [await call('/me/tracks?limit=1'), await allPages('/me/playlists?limit=50')];
+        const result: PlaylistInfo[] = [{ id: LIKED_ID, name: 'Canciones que te gustan', total: liked.total }];
+        for (const p of playlists) {
+          // Items of Spotify's own playlists are not readable.
+          if (!p || p.owner?.id === 'spotify') continue;
+          snapshots.set(p.id, p.snapshot_id);
+          result.push({ id: p.id, name: p.name, total: (p.items ?? p.tracks)?.total ?? 0, snapshotId: p.snapshot_id });
+        }
+        listed = { at: Date.now(), playlists: result };
+        return [...result];
+      });
     },
 
-    async getTracks(id, force = false) {
-      let path: string;
-      let first: any;
-      let version: string | undefined;
-      if (id === LIKED_ID) {
-        path = '/me/tracks?limit=50';
-        first = await call(path);
-        // New likes show up on the first page and removals change the total.
-        version = `${first.total}:${first.items.map((i: any) => i?.track?.uri).join()}`;
-      } else {
-        path = `/playlists/${id}/items?limit=50`;
-        version = snapshots.get(id);
-      }
-      const cached = cache.get(id);
-      if (!force && version && cached?.version === version) return cached.tracks;
-      const items = await allPages(path, first);
-      const tracks = parse(items);
-      others.set(id, items.length - tracks.length);
-      if (version) cache.set(id, { version, tracks });
-      return tracks;
+    getTracks(id, force = false) {
+      return once(`tracks:${id}:${force}`, async () => {
+        let path: string;
+        let first: any;
+        let version: string | undefined;
+        if (id === LIKED_ID) {
+          path = '/me/tracks?limit=50';
+          first = await call(path);
+          // New likes show up on the first page and removals change the total.
+          version = `${first.total}:${first.items.map((i: any) => i?.track?.uri).join()}`;
+        } else {
+          path = `/playlists/${id}/items?limit=50`;
+          version = snapshots.get(id);
+        }
+        const cached = cache.get(id) ?? stored?.get(id);
+        if (!force && version && cached?.version === version) {
+          cache.set(id, cached);
+          others.set(id, cached.others);
+          return cached.tracks;
+        }
+        const items = await allPages(path, first);
+        const tracks = parse(items);
+        others.set(id, items.length - tracks.length);
+        if (version) {
+          const entry = { version, tracks, others: items.length - tracks.length };
+          cache.set(id, entry);
+          stored?.set(id, entry);
+        }
+        return tracks;
+      });
     },
 
     otherItems: (id) => others.get(id) ?? 0,
@@ -308,10 +351,12 @@ export function createSpotifyProvider(
         method: 'POST',
         body: { name, public: false, description: DESCRIPTION },
       });
+      listed = undefined;
       return { id: p.id, name: p.name, total: 0 };
     },
 
     async renamePlaylist(id, name) {
+      listed = undefined;
       await call(`/playlists/${id}`, { method: 'PUT', body: { name } });
     },
 
@@ -319,6 +364,7 @@ export function createSpotifyProvider(
       const path = `/playlists/${id}/items`;
       cache.delete(id);
       snapshots.delete(id);
+      listed = undefined;
       if (plan.strategy === 'incremental') {
         for (const uris of chunks(plan.removed)) {
           await call(path, { method: 'DELETE', body: { items: uris.map((uri) => ({ uri })) } });

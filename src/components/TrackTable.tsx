@@ -11,7 +11,7 @@ const clock = (ms: number) => {
 function useColumn<K extends 'genres' | 'playCount'>(
   tracks: Track[],
   key: K,
-  lookup: ((tracks: Track[]) => Promise<Track[]>) | undefined,
+  lookup: ((tracks: Track[], onProgress: (partial: Track[]) => void) => Promise<Track[]>) | undefined,
 ) {
   // Kept by URI, so a reloaded list doesn't blank the column.
   const [found, setFound] = useState(() => new Map<string, Track[K]>());
@@ -19,8 +19,11 @@ function useColumn<K extends 'genres' | 'playCount'>(
   useEffect(() => {
     if (!lookup || tracks.length === 0) return;
     let cancelled = false;
-    lookup(tracks).then(
-      (result) => !cancelled && setFound((old) => new Map([...old, ...result.map((t) => [t.uri, t[key]] as const)])),
+    const keep = (result: Track[]) => {
+      if (!cancelled) setFound((old) => new Map([...old, ...result.map((t) => [t.uri, t[key]] as const)]));
+    };
+    lookup(tracks, keep).then(
+      keep,
       () => !cancelled && setFailed(tracks),
     );
     return () => void (cancelled = true);

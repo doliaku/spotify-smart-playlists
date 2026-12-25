@@ -7,7 +7,7 @@ import { SpotifyActionsExport } from './components/SpotifyActionsExport';
 import { SyncLog } from './components/SyncLog';
 import { TrackTable } from './components/TrackTable';
 import {
-  clearTokens, connectSpotify, getAccessToken, getSession, getSpotifyState, hasRejectedSession, hasSession, isStaticMode, isValidClientId, logout, startLogin,
+  browserProvider, clearTokens, connectSpotify, getAccessToken, getSession, getSpotifyState, hasRejectedSession, hasSession, isStaticMode, isValidClientId, logout, startLogin,
   syncSpotifyLists, updateSpotifyLists,
   type SpotifyDefinition, type SpotifyState,
 } from './lib/auth';
@@ -15,6 +15,7 @@ import { readCover, removeCover, uploadCovers, writeCover, type Cover } from './
 import { addToDemoPlaylist, createDemoData, createDemoLibrary, createDemoProvider, type DemoLibrary } from './lib/demo';
 import { describeCriteria } from './lib/labels';
 import { expiredSession, rateLimited, rejectedClient, SpotifyError } from './lib/errors';
+import { spotifyFetch } from './lib/pacing';
 import { createSpotifyProvider } from './lib/spotify';
 import { load, save } from './lib/storage';
 import { syncAll, type SyncHooks } from './lib/sync';
@@ -86,9 +87,9 @@ export default function App({ loginError }: { loginError: Error | null }) {
   const spotifyWork = useRef<Promise<boolean> | null>(null);
 
   const spotify = useMemo(
-    () => createSpotifyProvider(
+    () => isStaticMode() ? browserProvider(session) : createSpotifyProvider(
       (forceRefresh, rejectedToken) => getAccessToken(forceRefresh, session, rejectedToken),
-      undefined,
+      spotifyFetch,
       () => { if (getSession() === session) clearTokens(); },
     ),
     [session],
@@ -134,9 +135,9 @@ export default function App({ loginError }: { loginError: Error | null }) {
     setError(asError(error).message);
   }, []);
 
-  const syncSpotify = useCallback((force = false, edit?: SpotifyEdit, savingId?: string) => {
+  const syncSpotify = useCallback((force = false, edit?: SpotifyEdit, savingId?: string, resume = false) => {
     if (recovery.current.expired || (recovery.current.until && (!edit || savingId))) return;
-    if (spotifyWork.current && !force && !edit) return;
+    if (spotifyWork.current && !force && !edit && !resume) return;
     const generation = spotifyGeneration.current;
     const active = () => spotifyGeneration.current === generation;
     const work = (spotifyWork.current ?? Promise.resolve()).then(async () => {
@@ -165,7 +166,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
           if (!active()) return false;
           if (edit) state = await updateSpotifyLists(session, edit(state.smartPlaylists));
           if (!active()) return false;
-          if ((force || edit) && !state.retryAfterSec && !recovery.current.until) state = await syncSpotifyLists(session, force);
+          if ((force || edit || resume) && !state.retryAfterSec && !recovery.current.until) state = await syncSpotifyLists(session, force);
         }
         if (!active()) return false;
         setSpotifyState(state);
@@ -203,9 +204,9 @@ export default function App({ loginError }: { loginError: Error | null }) {
   const queued = useRef<boolean | null>(null);
 
   const sync = useCallback(
-    async (force = false) => {
+    async (force = false, resume = false) => {
       if (mode === 'spotify') {
-        syncSpotify(force);
+        syncSpotify(force, undefined, undefined, resume);
         return;
       }
       if (!dataKey) return;
@@ -287,7 +288,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
       }
       recovery.current.until = 0;
       setRateLimitUntil(0);
-      void latestSync.current(true);
+      void latestSync.current(false, true);
     };
     timer = window.setTimeout(retry, Math.min(remaining(), 2_147_483_647));
     return () => {
