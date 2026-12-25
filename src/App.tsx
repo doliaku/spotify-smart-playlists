@@ -41,6 +41,14 @@ export async function finishSpotifySave(
   if (await sync() && isCurrentEditor()) finish();
 }
 
+export function OpenInSpotify({ targetId }: { targetId: string }) {
+  return (
+    <a className="btn" href={`https://open.spotify.com/playlist/${targetId}`} target="_blank" rel="noopener noreferrer">
+      Abrir en Spotify
+    </a>
+  );
+}
+
 export default function App({ loginError }: { loginError: Error | null }) {
   const [mode, setMode] = useState<Mode>(() =>
     hasSession() && load('mode', () => 'demo') === 'spotify' ? 'spotify' : 'demo',
@@ -614,6 +622,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
                 </div>
                 {selected && (
                   <>
+                    {mode === 'spotify' && selected.targetId && <OpenInSpotify targetId={selected.targetId} />}
                     <button className="btn" onClick={() => setEditing(selected)} disabled={Boolean(sessionError)}>
                       Editar reglas
                     </button>

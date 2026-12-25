@@ -46,3 +46,12 @@ describe('RuleBuilder limit', () => {
     expect(render(LIKED_ID, { limit: 1.5, limitUnit: 'hours' })).not.toContain('El límite debe ser');
   });
 });
+
+describe('RuleBuilder top tracks', () => {
+  it('offers the three periods instead of free text', () => {
+    const html = render(LIKED_ID, { rules: [{ id: 'r', field: 'topTracks', op: 'is', value: 'medium_term' }] });
+    expect(html).toContain('<option value="medium_term" selected="">Últimos 6 meses</option>');
+    expect(html).toContain('Últimas 4 semanas');
+    expect(html).toContain('De siempre');
+  });
+});

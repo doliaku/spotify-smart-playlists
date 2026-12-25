@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import App, { finishSpotifySave } from './App';
+import App, { finishSpotifySave, OpenInSpotify } from './App';
 
 it.each([
   [false, 'CONECTANDO…'],
@@ -44,4 +44,10 @@ describe('saving a Spotify rule draft', () => {
     await finishSpotifySave(async () => true, () => false, finish);
     expect(finish).not.toHaveBeenCalled();
   });
+});
+
+it('links a smart playlist to Spotify in a new tab', () => {
+  expect(renderToStaticMarkup(<OpenInSpotify targetId="abc123" />)).toBe(
+    '<a class="btn" href="https://open.spotify.com/playlist/abc123" target="_blank" rel="noopener noreferrer">Abrir en Spotify</a>',
+  );
 });

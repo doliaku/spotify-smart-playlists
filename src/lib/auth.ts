@@ -11,6 +11,7 @@ const SCOPES = [
   'playlist-read-collaborative',
   'playlist-modify-public',
   'playlist-modify-private',
+  'user-top-read',
 ].join(' ');
 
 const TOKENS_KEY = 'ssp.tokens';

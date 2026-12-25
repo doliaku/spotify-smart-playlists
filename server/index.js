@@ -13,6 +13,7 @@ export function createServer({
   fetcher,
   distDir = dist,
   startScheduler = true,
+  genreGapMs,
 } = {}) {
   if (!Number.isInteger(syncIntervalMs) || syncIntervalMs < 1 || syncIntervalMs > 2_147_483_647) {
     throw new Error('SYNC_INTERVAL_MS must be an integer between 1 and 2147483647.');
@@ -23,6 +24,7 @@ export function createServer({
     fetcher,
     intervalMs: syncIntervalMs,
     startScheduler,
+    genreGapMs,
   });
   const accountFor = (req) => service.authorize(req.get('Authorization'), req.query.userId ?? req.body?.userId);
 

@@ -1,7 +1,7 @@
 # spotify-smart-playlists
 
 Playlists inteligentes para Spotify, al estilo del viejo iTunes: eliges una lista origen ("Canciones que te gustan" o
-cualquier playlist), defines reglas (artista, año/época, título, álbum, duración, fecha agregado, con grupos
+cualquier playlist), defines reglas (artista, género, año/época, título, álbum, duración, fecha agregado, tus más escuchados, con grupos
 “todas/cualquiera” anidados, orden y límite por temas, minutos u horas) y la app mantiene en tu cuenta una
 playlist que se actualiza sola.
 
@@ -32,6 +32,10 @@ La app arranca en **modo demo**, sin cuenta de Spotify.
 - Las playlists inteligentes son espejo de sus reglas: los cambios hechos a mano en Spotify se sobrescriben.
 - El año es el de publicación del álbum (una remasterización puede tener un año posterior).
 - La popularidad solo existe en el modo demo: Spotify no la entrega a apps personales.
+- Spotify no informa géneros: se consultan en MusicBrainz (se le envían los artistas de la lista origen). La primera
+  consulta de una biblioteca grande tarda cerca de un minuto y algunos artistas no tienen género.
+- «Tus más escuchados» usa los primeros 50 temas de cada período y pide el permiso `user-top-read`: una sesión
+  anterior tiene que desconectar y volver a conectar.
 - No se copian archivos locales ni episodios.
 
 ## Publicación

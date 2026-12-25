@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createSpotifyProvider, SpotifyError } from '../src/lib/spotify';
 import { expiredSession, rateLimited, rejectedClient, retryAfterSeconds, spotifyNetworkError } from '../src/lib/errors';
 import { syncAll } from '../src/lib/sync';
+import { createGenreLookup } from '../src/lib/genres';
 import { LIKED_ID } from '../src/lib/types';
 
 export class ApiError extends Error {
@@ -18,7 +19,7 @@ const wrongClient = () => new ApiError(403, 'Esta cuenta debe conectarse con el 
 const expired = (tokens) => tokens.expiresAt <= Date.now() + 60_000;
 const managed = ['targetId', 'lastSync', 'trackCount', 'error'];
 
-export function createSyncService({ store, fetcher = fetch, intervalMs, startScheduler }) {
+export function createSyncService({ store, fetcher = fetch, intervalMs, startScheduler, genreGapMs }) {
   const { accounts, save } = store;
   const locks = new Map();
   const refreshing = new Map();
@@ -26,6 +27,7 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
   const running = new Map();
   const cooldowns = new Map();
   const spotifyFetch = (url, init) => fetcher(url, { ...init, signal: AbortSignal.timeout(20_000) });
+  const lookupGenres = createGenreLookup(spotifyFetch, genreGapMs);
 
   function exclusive(id, action) {
     const task = (locks.get(id) ?? Promise.resolve()).catch(() => {}).then(action);
@@ -132,6 +134,7 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
           const tokens = account.tokens;
           if (tokens?.accessToken === rejectedToken) invalidate(account, tokens, expiredSession(401));
         },
+        lookupGenres,
       );
       const { getTracks } = provider;
       provider.getTracks = (playlistId, force) => getTracks(playlistId, force || playlistId === LIKED_ID);

@@ -1,5 +1,5 @@
 import { DATE_UNITS, FIELD_LABELS, opsFor } from '../lib/labels';
-import { isRelativeDateOp, isRuleComplete, isTextField } from '../lib/rules';
+import { isRelativeDateOp, isRuleComplete, isTextField, TOP_RANGES } from '../lib/rules';
 import type { Rule, RuleGroup, RuleNode } from '../lib/types';
 
 export const newRule = (): Rule => ({ id: crypto.randomUUID(), field: 'artist', op: 'contains', value: '' });
@@ -7,7 +7,7 @@ export const newRule = (): Rule => ({ id: crypto.randomUUID(), field: 'artist', 
 const newGroup = (match: RuleGroup['match']): RuleGroup => ({ id: crypto.randomUUID(), match, rules: [newRule()] });
 
 const placeholder = (field: Rule['field']) =>
-  field === 'year' ? '1985' : field === 'duration' ? '3:30' : field === 'popularity' ? '0-100' : 'Soda Stereo';
+  field === 'genre' ? 'rock' : field === 'year' ? '1985' : field === 'duration' ? '3:30' : field === 'popularity' ? '0-100' : 'Soda Stereo';
 
 const FORMAT_HINTS: Partial<Record<Rule['field'], string>> = {
   year: 'Escribe el año con 4 dígitos.',
@@ -17,6 +17,7 @@ const FORMAT_HINTS: Partial<Record<Rule['field'], string>> = {
 };
 
 function fieldDefaults(field: Rule['field']): Partial<Rule> {
+  if (field === 'topTracks') return { field, op: 'is', value: 'short_term', value2: '' };
   const op = isTextField(field) ? 'contains' : field === 'year' ? 'between' : field === 'added' ? 'inLast' : 'after';
   return { field, op, value: '', value2: field === 'added' ? 'days' : '' };
 }
@@ -62,16 +63,26 @@ function RuleRow({ rule, withPopularity, removable, onChange, onRemove }: {
         ))}
       </select>
       <div className="max-sm:col-span-2 max-sm:flex max-sm:flex-wrap max-sm:items-center max-sm:gap-2 sm:contents">
-        <input
-          className="field w-44 flex-1"
-          aria-label="Valor"
-          type={type}
-          inputMode={relative ? 'numeric' : undefined}
-          list={rule.field === 'artist' ? 'artists' : undefined}
-          value={rule.value}
-          placeholder={relative ? '30' : placeholder(rule.field)}
-          onChange={(e) => change({ value: e.target.value })}
-        />
+        {rule.field === 'topTracks' ? (
+          <select className="field w-44 flex-1" aria-label="Valor" value={rule.value} onChange={(e) => change({ value: e.target.value })}>
+            {Object.entries(TOP_RANGES).map(([range, label]) => (
+              <option key={range} value={range}>
+                {label}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <input
+            className="field w-44 flex-1"
+            aria-label="Valor"
+            type={type}
+            inputMode={relative ? 'numeric' : undefined}
+            list={rule.field === 'artist' ? 'artists' : rule.field === 'genre' ? 'genres' : undefined}
+            value={rule.value}
+            placeholder={relative ? '30' : placeholder(rule.field)}
+            onChange={(e) => change({ value: e.target.value })}
+          />
+        )}
         {relative && (
           <select className="field" aria-label="Unidad" value={rule.value2 || 'days'} onChange={(e) => change({ value2: e.target.value })}>
             {Object.entries(DATE_UNITS).map(([unit, label]) => (

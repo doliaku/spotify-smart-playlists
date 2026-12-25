@@ -1,5 +1,5 @@
 import { DATE_UNITS, FIELD_LABELS, LIMIT_UNITS, SORT_LABELS, opsFor } from '../src/lib/labels';
-import { isRelativeDateOp } from '../src/lib/rules';
+import { isRelativeDateOp, TOP_RANGES } from '../src/lib/rules';
 
 export const text = (value) => typeof value === 'string' && value.trim().length > 0;
 const spotifyId = (value) => typeof value === 'string' && /^[\w-]+$/.test(value);
@@ -12,6 +12,7 @@ const isRule = (rule) => {
   }
   return hasKey(FIELD_LABELS, rule.field) && hasKey(opsFor(rule.field), rule.op) &&
     typeof rule.value === 'string' && (rule.value2 === undefined || typeof rule.value2 === 'string') &&
+    (rule.field !== 'topTracks' || hasKey(TOP_RANGES, rule.value)) &&
     (!isRelativeDateOp(rule.op) || !rule.value2 || hasKey(DATE_UNITS, rule.value2));
 };
 const isLimit = (limit, unit = 'tracks') =>

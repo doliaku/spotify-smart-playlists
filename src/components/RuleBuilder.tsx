@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { SpotifyError } from '../lib/errors';
 import { LIMIT_UNITS, SORT_LABELS } from '../lib/labels';
-import { completeRules, evaluate, isRuleComplete, parseLimit } from '../lib/rules';
+import { completeRules, evaluate, isRuleComplete, parseLimit, ruleNeeds } from '../lib/rules';
 import type { LimitUnit, MusicProvider, PlaylistInfo, SmartPlaylist, SortKey, Track, RuleNode } from '../lib/types';
 import { newRule, RuleList } from './RuleList';
 import { TrackTable } from './TrackTable';
@@ -35,6 +35,7 @@ export function RuleBuilder({ initial, sources, provider, paused, onLoadError, r
       },
   );
   const [loaded, setLoaded] = useState<{ id: string; tracks: Track[]; error?: string } | null>(null);
+  const [enriched, setEnriched] = useState<{ from: object; needs: string; tracks: Track[]; error?: string } | null>(null);
   const change = (patch: Partial<SmartPlaylist>) => setList((l) => ({ ...l, ...patch }));
   // Kept as typed: "0." on the way to "0.5" is not a limit yet.
   const [limitText, setLimitText] = useState(() => String(list.limit ?? ''));
@@ -62,7 +63,26 @@ export function RuleBuilder({ initial, sources, provider, paused, onLoadError, r
     return () => void (cancelled = true);
   }, [list.sourceId, provider, version, paused, onLoadError, revision]);
 
-  const source = loaded?.id === list.sourceId ? loaded : null;
+  const raw = loaded?.id === list.sourceId ? loaded : null;
+  const needed = ruleNeeds(list.rules);
+  const needs = needed.genre || needed.ranges.length ? JSON.stringify(needed) : '';
+  const enriching = Boolean(needs && provider.enrich && raw && !raw.error);
+
+  useEffect(() => {
+    if (!enriching || !raw || !provider.enrich) return;
+    let cancelled = false;
+    provider.enrich(raw.tracks, list.rules).then(
+      (tracks) => !cancelled && setEnriched({ from: raw, needs, tracks }),
+      (e: Error) => {
+        if (cancelled) return;
+        if (onLoadError && e instanceof SpotifyError && (e.code === 'auth_expired' || e.code === 'rate_limited' || e.code === 'invalid_client')) onLoadError(e);
+        else setEnriched({ from: raw, needs, tracks: [], error: e.message });
+      },
+    );
+    return () => void (cancelled = true);
+  }, [raw, needs, enriching, provider, onLoadError]);
+
+  const source = !enriching ? raw : enriched?.from === raw && enriched?.needs === needs ? enriched : null;
   const hasRuleValue = list.rules.some(hasValue);
   const complete = list.rules.length > 0 && list.rules.every(isRuleComplete);
   const preview = useMemo(
@@ -70,6 +90,7 @@ export function RuleBuilder({ initial, sources, provider, paused, onLoadError, r
     [source, list],
   );
   const artists = useMemo(() => [...new Set(source?.tracks.flatMap((t) => t.artists))].sort(), [source]);
+  const genres = useMemo(() => [...new Set(source?.tracks.flatMap((t) => t.genres ?? []))].sort(), [source]);
   const hasSource = sources.some((s) => s.id === list.sourceId);
   const badLimit = limitText !== '' && parseLimit(limitText, list.limitUnit) === null;
   const valid = complete && list.name.trim() !== '' && hasSource && !badLimit;
@@ -108,6 +129,11 @@ export function RuleBuilder({ initial, sources, provider, paused, onLoadError, r
         </div>
 
         <RuleList match={list.match} rules={list.rules} withPopularity={withPopularity} onChange={change} />
+        <datalist id="genres">
+          {genres.map((g) => (
+            <option key={g} value={g} />
+          ))}
+        </datalist>
         <datalist id="artists">
           {artists.map((a) => (
             <option key={a} value={a} />
@@ -148,6 +174,14 @@ export function RuleBuilder({ initial, sources, provider, paused, onLoadError, r
         <p className="text-xs text-neutral-500">
           El año es el de publicación del álbum en Spotify: una remasterización o compilado puede figurar con un año posterior.
         </p>
+        {needed.genre && (
+          <p className="text-xs text-neutral-500">
+            Los géneros son los del artista, casi siempre en inglés, y en Spotify se consultan en MusicBrainz: algunos artistas pueden no tener ninguno.
+          </p>
+        )}
+        {needed.ranges.length > 0 && (
+          <p className="text-xs text-neutral-500">“Tus más escuchados” son tus primeros 50 temas de cada período según Spotify.</p>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
@@ -171,7 +205,7 @@ export function RuleBuilder({ initial, sources, provider, paused, onLoadError, r
           </span>
         )}
         <span className="text-sm text-neutral-400" role="status">
-          {source?.error ?? (source ? hasRuleValue && `Vista previa: ${preview.length} de ${source.tracks.length} temas` : 'Cargando lista origen…')}
+          {source?.error ?? (source ? hasRuleValue && `Vista previa: ${preview.length} de ${source.tracks.length} temas` : (raw ? 'Consultando datos para las reglas…' : 'Cargando lista origen…'))}
         </span>
       </div>
       {(source || !hasRuleValue) && (

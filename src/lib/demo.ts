@@ -1,5 +1,5 @@
 import { evaluate } from './rules';
-import { LIKED_ID, type ModeData, type MusicProvider, type SmartPlaylist, type Track } from './types';
+import { LIKED_ID, type ModeData, type MusicProvider, type SmartPlaylist, type TopRange, type Track } from './types';
 
 export interface DemoLibrary {
   catalog: Track[];
@@ -50,6 +50,19 @@ const rows: Row[] = [
   ['Instant Crush', 'Daft Punk', 'Random Access Memories', 2013, '5:37', 82],
 ];
 
+const DEMO_GENRES: Record<string, string[]> = {
+  'Soda Stereo': ['rock argentino', 'rock en español', 'new wave', 'alternative rock'],
+  'Gustavo Cerati': ['rock argentino', 'rock en español', 'alternative rock'],
+  'Charly García': ['rock argentino', 'rock en español', 'pop rock'],
+  'Serú Girán': ['rock argentino', 'rock en español', 'progressive rock'],
+  Almendra: ['rock argentino', 'rock en español', 'psychedelic rock'],
+  Radiohead: ['alternative rock', 'britpop', 'art rock'],
+  'Pink Floyd': ['rock', 'progressive rock', 'psychedelic rock'],
+  'Arctic Monkeys': ['indie rock', 'britpop', 'garage rock'],
+  'Daft Punk': ['electronic', 'house', 'french house'],
+  Metallica: ['metal', 'thrash metal', 'heavy metal'],
+};
+
 const catalog: Track[] = rows.map(([title, artist, album, year, duration, popularity], i) => {
   const [m, s] = duration.split(':').map(Number);
   const id = `demo-${i + 1}`;
@@ -57,6 +70,12 @@ const catalog: Track[] = rows.map(([title, artist, album, year, duration, popula
 });
 
 const ids = (...titles: string[]) => titles.map((title) => catalog.find((t) => t.title === title)!.id);
+
+const DEMO_TOP: Record<TopRange, string[]> = {
+  short_term: ids('505', 'Do I Wanna Know?', 'Instant Crush', 'De música ligera', 'Body Paint', 'Crimen'),
+  medium_term: ids('De música ligera', 'Persiana americana', 'Karma Police', 'Get Lucky', 'Demoliendo hoteles', '505'),
+  long_term: ids('De música ligera', 'Wish You Were Here', 'Creep', 'Time', 'Seminare', 'En la ciudad de la furia'),
+};
 
 const DAY_MS = 86_400_000;
 
@@ -77,7 +96,16 @@ export function demoTracks(library: DemoLibrary, playlistId: string): Track[] {
   const playlist = library.playlists.find((p) => p.id === playlistId);
   if (!playlist) throw new Error('No se encontró la playlist.');
   const byId = new Map(library.catalog.map((t) => [t.id, t]));
-  return playlist.trackIds.map((id) => ({ ...byId.get(id)!, addedAt: playlist.added?.[id] ?? null }));
+  // Derived on read, so libraries already saved in the browser get them too.
+  return playlist.trackIds.map((id) => {
+    const track = byId.get(id)!;
+    return {
+      ...track,
+      genres: [...new Set(track.artists.flatMap((artist) => DEMO_GENRES[artist] ?? []))],
+      topRanges: (Object.keys(DEMO_TOP) as TopRange[]).filter((range) => DEMO_TOP[range].includes(id)),
+      addedAt: playlist.added?.[id] ?? null,
+    };
+  });
 }
 
 /** Some catalog tracks are deliberately left out of every list so they can be added while trying the demo. */
