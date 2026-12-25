@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { invalidClientIdMessage, isValidClientId, redirectUri, startLogin } from '../lib/auth';
+import { invalidClientIdMessage, isStaticMode, isValidClientId, redirectUri, startLogin } from '../lib/auth';
 import { load, save } from '../lib/storage';
 import { Modal } from './Modal';
 
@@ -9,7 +9,7 @@ export function ConnectModal({ onClose }: { onClose(): void }) {
   const [error, setError] = useState('');
 
   useEffect(() => {
-    // Static hosting has no /api; the field then stays for manual entry.
+    if (isStaticMode()) return;
     fetch('/api/config')
       .then((r) => r.json())
       .then((c) => c.spotifyClientId && setClientId((current) => current || c.spotifyClientId))
@@ -70,8 +70,9 @@ export function ConnectModal({ onClose }: { onClose(): void }) {
       </form>
       {error && <p id="client-id-error" role="alert" className="mt-3 text-sm text-red-300">{error}</p>}
       <p className="mt-3 text-xs text-neutral-500">
-        La sesión queda guardada solo en este navegador. Las playlists se sincronizan mientras la app esté abierta (y al
-        volver a abrirla).
+        {isStaticMode()
+          ? 'La sesión queda guardada en este navegador. Para sincronizar con la app cerrada, configurá GitHub Actions.'
+          : 'La sesión queda guardada solo en este navegador. Las playlists se sincronizan mientras la app esté abierta (y al volver a abrirla).'}
       </p>
     </Modal>
   );

@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearTokens, completeLogin, getAccessToken, getSession, getTokens, hasSession, isValidClientId, logout, startLogin } from './auth';
+import {
+  clearTokens, completeLogin, connectSpotify, getAccessToken, getSession, getSpotifyState, getStaticRefreshToken, getTokens,
+  hasSession, isValidClientId, logout, redirectUri, startLogin, syncSpotifyLists, updateSpotifyLists,
+} from './auth';
+import type { SmartPlaylist } from './types';
 
 const clientId = '0123456789abcdef0123456789abcdef';
 const pending = { clientId, state: 'expected', verifier: 'test-verifier' };
@@ -38,6 +42,92 @@ describe('Client ID', () => {
     await expect(startLogin('bad ID')).rejects.toMatchObject({ code: 'invalid_client' });
     expect(window.location.assign).not.toHaveBeenCalled();
     expect(sessionStorage.getItem(pendingKey)).toBeNull();
+  });
+});
+
+describe('GitHub Pages mode', () => {
+  beforeEach(() => {
+    vi.stubEnv('VITE_STATIC_MODE', 'true');
+    vi.stubEnv('BASE_URL', '/spotify-smart-playlists/');
+    vi.stubGlobal('window', { location: { origin: 'https://doliaku.github.io', assign: vi.fn() } });
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  const signInHere = (expiresAt = Date.now() + 3_600_000) =>
+    localStorage.setItem(tokenKey, JSON.stringify({
+      clientId, session: 'browser-session', accessToken: 'access', refreshToken: 'refresh', expiresAt,
+    }));
+
+  it('exchanges PKCE under the project base and stores tokens without contacting the app server', async () => {
+    await startLogin(clientId);
+    const authorization = new URL(vi.mocked(window.location.assign).mock.calls[0][0] as string);
+    const uri = 'https://doliaku.github.io/spotify-smart-playlists/callback';
+    expect(redirectUri()).toBe(uri);
+    expect(authorization.searchParams.get('redirect_uri')).toBe(uri);
+    fetcher.mockResolvedValueOnce(Response.json({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 }));
+    await completeLogin(`?code=code&state=${authorization.searchParams.get('state')}`);
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://accounts.spotify.com/api/token', expect.anything());
+    expect((fetcher.mock.calls[0][1]?.body as URLSearchParams).get('redirect_uri')).toBe(uri);
+    expect(getStaticRefreshToken(getSession())).toBe('refresh');
+    await logout();
+    expect(getStaticRefreshToken(getSession())).toBeNull();
+    expect(localStorage.getItem(tokenKey)).toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses a valid token and renews expired or forcibly refreshed tokens without losing the session', async () => {
+    signInHere();
+    await expect(getAccessToken()).resolves.toBe('access');
+    expect(fetcher).not.toHaveBeenCalled();
+    signInHere(0);
+    fetcher
+      .mockResolvedValueOnce(Response.json({ access_token: 'renewed', expires_in: 3600 }))
+      .mockResolvedValueOnce(Response.json({ access_token: 'forced', refresh_token: 'rotated', expires_in: 3600 }));
+    await expect(getAccessToken()).resolves.toBe('renewed');
+    expect(getStaticRefreshToken('browser-session')).toBe('refresh');
+    await expect(getAccessToken(true)).resolves.toBe('forced');
+    expect(getStaticRefreshToken('browser-session')).toBe('rotated');
+    expect(Object.fromEntries(fetcher.mock.calls[0][1]?.body as URLSearchParams)).toEqual({
+      grant_type: 'refresh_token', client_id: clientId, refresh_token: 'refresh',
+    });
+  });
+
+  it('clears a revoked local token and fails without credentials', async () => {
+    signInHere(0);
+    fetcher.mockResolvedValueOnce(Response.json({ error: 'invalid_grant' }, { status: 400 }));
+    await expect(getAccessToken()).rejects.toMatchObject({ code: 'auth_expired' });
+    await expect(getAccessToken()).rejects.toMatchObject({ code: 'auth_expired' });
+    expect(getTokens()).toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('stores and synchronizes definitions per Spotify account, persisting the target and log', async () => {
+    signInHere();
+    const session = getSession();
+    expect(await connectSpotify(session)).toBe(session);
+    fetcher
+      .mockResolvedValueOnce(Response.json({ id: 'local-account' }))
+      .mockResolvedValueOnce(Response.json({ total: 0 }))
+      .mockResolvedValueOnce(Response.json({ items: [], next: null }))
+      .mockResolvedValueOnce(Response.json({ total: 0, items: [], next: null }))
+      .mockResolvedValueOnce(Response.json({ id: 'target', name: 'New' }));
+    const list: SmartPlaylist = {
+      id: 'list', name: 'New', sourceId: 'liked', match: 'all', limit: null, sort: 'source',
+      rules: [{ id: 'rule', op: 'contains', field: 'title', value: 'live' }],
+    };
+    await expect(syncSpotifyLists(session, false)).resolves.toMatchObject({ smartPlaylists: [], lastRun: null });
+    await updateSpotifyLists(session, [list]);
+    await expect(syncSpotifyLists(session, true)).resolves.toMatchObject({
+      smartPlaylists: [{ targetId: 'target', trackCount: 0 }], log: [{ kind: 'created' }], lastRun: expect.any(String),
+    });
+    expect(JSON.parse(localStorage.getItem('ssp.data.spotify.local-account')!)).toMatchObject({
+      smartPlaylists: [{ targetId: 'target' }],
+    });
+    await expect(getSpotifyState(session)).resolves.toMatchObject({ user: { id: 'local-account' }, canImport: false });
+    await expect(updateSpotifyLists(session, [{ ...list, targetId: null }])).resolves.toMatchObject({
+      smartPlaylists: [{ targetId: undefined }],
+    });
+    expect(fetcher.mock.calls.every(([url]) => String(url).startsWith('https://api.spotify.com/'))).toBe(true);
   });
 });
 
