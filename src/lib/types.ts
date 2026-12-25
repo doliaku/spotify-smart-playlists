@@ -10,9 +10,15 @@ export interface Track {
   popularity: number | null;
   /** ISO date the track was added to the list it was read from. */
   addedAt?: string | null;
+  /** Same order as `artists`. */
+  artistIds?: string[];
+  genres?: string[];
+  /** The "top tracks" periods the track belongs to. */
+  topRanges?: TopRange[];
 }
 
-export type TextField = 'artist' | 'title' | 'album';
+export type TextField = 'artist' | 'genre' | 'title' | 'album';
+export type TopRange = 'short_term' | 'medium_term' | 'long_term';
 export type NumberField = 'year' | 'duration' | 'popularity';
 export type TextOp = 'contains' | 'notContains' | 'is' | 'isNot' | 'startsWith' | 'endsWith';
 export type NumberOp = 'equals' | 'isNot' | 'before' | 'after' | 'between';
@@ -20,7 +26,7 @@ export type DateOp = NumberOp | 'inLast' | 'notInLast';
 
 export interface Rule {
   id: string;
-  field: TextField | NumberField | 'added';
+  field: TextField | NumberField | 'added' | 'topTracks';
   op: TextOp | DateOp;
   value: string;
   value2?: string;
@@ -103,6 +109,8 @@ export interface MusicProvider {
   getTracks(playlistId: string, force?: boolean): Promise<Track[]>;
   /** Entries the last getTracks left out (local files, episodes, unavailable items). */
   otherItems?(playlistId: string): number;
+  /** Adds the data some rules need and that doesn't come with the tracks. */
+  enrich?(tracks: Track[], rules: RuleNode[]): Promise<Track[]>;
   createPlaylist(name: string): Promise<PlaylistInfo>;
   renamePlaylist(id: string, name: string): Promise<void>;
   writePlaylist(id: string, plan: WritePlan, desired: Track[]): Promise<void>;

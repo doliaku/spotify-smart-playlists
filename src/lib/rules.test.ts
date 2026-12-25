@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { describeCriteria } from './labels';
-import { completeRules, evaluate, isRuleComplete, matchesRule, parseLimit } from './rules';
-import type { Criteria, Rule, Track } from './types';
+import { completeRules, evaluate, isRuleComplete, matchesRule, parseLimit, ruleNeeds } from './rules';
+import type { Criteria, Rule, RuleNode, Track } from './types';
 
 const track = (id: string, patch: Partial<Track> = {}): Track => ({
   id,
@@ -206,5 +206,39 @@ describe('limits and sorting', () => {
     expect(run([...many].reverse(), { id: 'x', rules, sort: 'random' })).toEqual(first);
     expect(first).not.toEqual(many.map((t) => t.id));
     expect(run(many, { id: 'y', rules, sort: 'random' })).not.toEqual(first);
+  });
+});
+
+describe('genre and top tracks', () => {
+  const base: Track = { id: 't', uri: 't', title: 'T', artists: ['A'], album: 'X', year: 1990, durationMs: 1000, popularity: null };
+  const track: Track = { ...base, genres: ['Rock en Español', 'alternative rock'], topRanges: ['short_term'] };
+  const rule = (field: Rule['field'], op: Rule['op'], value: string): Rule => ({ id: 'r', field, op, value });
+
+  it('matches any genre of the track, ignoring case and accents', () => {
+    expect(matchesRule(track, rule('genre', 'contains', 'ROCK'))).toBe(true);
+    expect(matchesRule(track, rule('genre', 'is', 'rock en espanol'))).toBe(true);
+    expect(matchesRule(track, rule('genre', 'is', 'rock'))).toBe(false);
+    expect(matchesRule(track, rule('genre', 'notContains', 'alternative'))).toBe(false);
+    expect(matchesRule(track, rule('genre', 'notContains', 'metal'))).toBe(true);
+    expect(matchesRule(base, rule('genre', 'contains', 'rock'))).toBe(false);
+  });
+
+  it('matches membership of a top tracks period', () => {
+    expect(matchesRule(track, rule('topTracks', 'is', 'short_term'))).toBe(true);
+    expect(matchesRule(track, rule('topTracks', 'isNot', 'short_term'))).toBe(false);
+    expect(matchesRule(track, rule('topTracks', 'is', 'long_term'))).toBe(false);
+    expect(matchesRule(base, rule('topTracks', 'isNot', 'long_term'))).toBe(true);
+    expect(isRuleComplete(rule('topTracks', 'is', 'forever'))).toBe(false);
+  });
+
+  it('reports the data needed, including from groups, and describes the rules', () => {
+    const rules: RuleNode[] = [
+      { id: 'g', match: 'any', rules: [rule('topTracks', 'is', 'long_term'), rule('genre', 'contains', 'rock')] },
+      rule('topTracks', 'isNot', 'long_term'),
+    ];
+    expect(ruleNeeds(rules)).toEqual({ genre: true, ranges: ['long_term'] });
+    expect(ruleNeeds([rule('artist', 'is', 'A')])).toEqual({ genre: false, ranges: [] });
+    expect(describeCriteria({ match: 'all', rules, sort: 'source', limit: null }))
+      .toBe('(Tus más escuchados está en De siempre o Género contiene rock) y Tus más escuchados no está en De siempre');
   });
 });

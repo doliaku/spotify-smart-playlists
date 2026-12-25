@@ -1,14 +1,16 @@
-import { isRelativeDateOp, isTextField } from './rules';
+import { isRelativeDateOp, isTextField, TOP_RANGES } from './rules';
 import type { Criteria, LimitUnit, Rule, RuleNode, SortKey } from './types';
 
 export const FIELD_LABELS: Record<Rule['field'], string> = {
   artist: 'Artista / Banda',
+  genre: 'Género',
   year: 'Año / Época',
   title: 'Título',
   album: 'Álbum',
   popularity: 'Popularidad',
   duration: 'Duración',
   added: 'Fecha agregado',
+  topTracks: 'Tus más escuchados',
 };
 
 export const TEXT_OPS = {
@@ -32,12 +34,14 @@ const YEAR_OPS = { ...NUMBER_OPS, equals: 'es', isNot: 'no es', before: 'es ante
 
 const DATE_OPS = { inLast: 'en los últimos', notInLast: 'no en los últimos', ...YEAR_OPS };
 
+export const TOP_OPS = { is: 'está en', isNot: 'no está en' } as const;
+
 export const DATE_UNITS = { days: 'días', weeks: 'semanas', months: 'meses' } as const;
 
 export const LIMIT_UNITS: Record<LimitUnit, string> = { tracks: 'temas', minutes: 'minutos', hours: 'horas' };
 
 export const opsFor = (field: Rule['field']): Record<string, string> =>
-  isTextField(field) ? TEXT_OPS : field === 'year' ? YEAR_OPS : field === 'added' ? DATE_OPS : NUMBER_OPS;
+  isTextField(field) ? TEXT_OPS : field === 'topTracks' ? TOP_OPS : field === 'year' ? YEAR_OPS : field === 'added' ? DATE_OPS : NUMBER_OPS;
 
 export const SORT_LABELS: Record<SortKey, string> = {
   source: 'Orden de la lista origen',
@@ -60,7 +64,9 @@ function describeRule(r: RuleNode): string {
     ? `${r.value} ${DATE_UNITS[(r.value2 || 'days') as keyof typeof DATE_UNITS]}`
     : r.op === 'between'
       ? `${r.value} y ${r.value2}`
-      : r.value;
+      : r.field === 'topTracks'
+        ? TOP_RANGES[r.value as keyof typeof TOP_RANGES]
+        : r.value;
   const field = r.field === 'artist' ? 'Artista' : r.field === 'year' ? 'Año' : FIELD_LABELS[r.field];
   return `${field} ${opsFor(r.field)[r.op]} ${value}`;
 }

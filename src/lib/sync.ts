@@ -50,7 +50,9 @@ async function syncOne(
     throw new Error('La playlist destino no está en tu biblioteca. Si la borraste, usa “Volver a crear”.');
   }
 
-  const desired = evaluate(await provider.getTracks(list.sourceId, force), list);
+  const source = await provider.getTracks(list.sourceId, force);
+  // A failed lookup must stop here: matching without the data would empty the playlist.
+  const desired = evaluate(provider.enrich ? await provider.enrich(source, list.rules) : source, list);
   let { targetId } = list;
   let current: string[] = [];
   let others = 0;

@@ -1,0 +1,64 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createGenreLookup } from './genres';
+
+const link = (spotify: string, mbid: string) => ({
+  resource: `https://open.spotify.com/artist/${spotify}`,
+  relations: [{ artist: { id: mbid } }],
+});
+
+function fake(routes: (url: URL) => unknown) {
+  const calls: URL[] = [];
+  const fetcher = vi.fn(async (input: string) => {
+    const url = new URL(input);
+    calls.push(url);
+    const result = routes(url);
+    return result instanceof Response ? result : Response.json(result);
+  });
+  return { calls, lookup: createGenreLookup(fetcher as unknown as typeof fetch, 0) };
+}
+
+const artists = new Map([['a', 'Metallica'], ['b', 'Unlinked'], ['c', 'Homonym']]);
+
+describe('createGenreLookup', () => {
+  it('follows the Spotify link, drops noise, matches the rest by unique name and remembers', async () => {
+    const { calls, lookup } = fake((url) => {
+      if (url.pathname === '/ws/2/url') return { urls: [link('a', 'm1')] };
+      if (url.searchParams.get('query')!.startsWith('arid:')) {
+        return { artists: [{ id: 'm1', name: 'Metallica', tags: [{ name: 'thrash metal', count: 60 }, { name: 'metal', count: 30 }, { name: 'seen live', count: 1 }, { name: 'crap', count: -6 }] }] };
+      }
+      return {
+        artists: [
+          { id: 'u', name: 'unlinked', tags: [{ name: 'cumbia', count: 1 }] },
+          { id: 'h1', name: 'Homonym', tags: [{ name: 'pop', count: 1 }] },
+          { id: 'h2', name: 'Homonym', tags: [{ name: 'jazz', count: 1 }] },
+        ],
+      };
+    });
+    const expected = new Map([['a', ['thrash metal', 'metal']], ['b', ['cumbia']], ['c', []]]);
+    expect(await lookup(artists)).toEqual(expected);
+    expect(calls).toHaveLength(3);
+    expect(await lookup(artists)).toEqual(expected);
+    expect(calls).toHaveLength(3);
+  });
+
+  it('accepts the answer for a single resource and an unknown one', async () => {
+    const one = fake((url) =>
+      url.pathname === '/ws/2/url' ? link('a', 'm1') : { artists: [{ id: 'm1', name: 'X', tags: [{ name: 'rock', count: 2 }] }] });
+    expect(await one.lookup(new Map([['a', 'X']]))).toEqual(new Map([['a', ['rock']]]));
+    const none = fake((url) => (url.pathname === '/ws/2/url' ? new Response('{}', { status: 404 }) : { artists: [] }));
+    expect(await none.lookup(new Map([['a', 'X']]))).toEqual(new Map([['a', []]]));
+  });
+
+  it('retries while MusicBrainz is busy, then fails without remembering an empty answer', async () => {
+    let busy = 2;
+    const retried = fake((url) => (busy-- > 0 ? new Response('busy', { status: 503 }) : url.pathname === '/ws/2/url' ? { urls: [] } : { artists: [] }));
+    await expect(retried.lookup(new Map([['a', 'X']]))).resolves.toEqual(new Map([['a', []]]));
+
+    let down = true;
+    const failed = fake((url) =>
+      down ? new Response('busy', { status: 503 }) : url.pathname === '/ws/2/url' ? link('a', 'm1') : { artists: [{ id: 'm1', name: 'X', tags: [{ name: 'rock', count: 1 }] }] });
+    await expect(failed.lookup(new Map([['a', 'X']]))).rejects.toThrow('MusicBrainz no responde');
+    down = false;
+    await expect(failed.lookup(new Map([['a', 'X']]))).resolves.toEqual(new Map([['a', ['rock']]]));
+  });
+});
