@@ -18,10 +18,11 @@ export function Sidebar({ sources, smart, selection, canCreate, onSelect, onNew 
   const listsId = useId();
   const toggleButton = useRef<HTMLButtonElement>(null);
   const choose = (action: () => void) => {
+    setExpanded(false);
     if (expanded && toggleButton.current?.getClientRects().length) {
       toggleButton.current.focus({ preventScroll: true });
+      if (typeof window !== 'undefined') window.scrollTo?.(0, 0);
     }
-    setExpanded(false);
     action();
   };
   const item = (kind: Selection['kind'], id: string, icon: string, name: string, count?: number, failed?: boolean) => (
