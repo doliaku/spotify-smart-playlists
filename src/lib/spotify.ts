@@ -30,10 +30,12 @@ const chunks = <T>(items: T[], size = 100) =>
 export function createSpotifyProvider(
   getToken: (forceRefresh?: boolean) => Promise<string>,
   fetcher: typeof fetch = (...args) => fetch(...args),
+  invalidateSession: () => void = clearTokens,
 ): MusicProvider & { getUser(): Promise<{ id: string; name: string }> } {
   // Keeps idle polling cheap: tracks are only downloaded again when the version key changes.
   const cache = new Map<string, { version: string; tracks: Track[] }>();
   const snapshots = new Map<string, string>();
+  const others = new Map<string, number>();
   let blockedUntil = 0;
 
   function checkCooldown() {
@@ -62,12 +64,12 @@ export function createSpotifyProvider(
     let response = await send(await getToken(false));
     if (response.status === 401) {
       const token = await getToken(true).catch(() => {
-        clearTokens();
+        invalidateSession();
         throw expiredSession(401);
       });
       response = await send(token);
       if (response.status === 401) {
-        clearTokens();
+        invalidateSession();
         throw expiredSession(401);
       }
     }
@@ -149,10 +151,14 @@ export function createSpotifyProvider(
       }
       const cached = cache.get(id);
       if (!force && version && cached?.version === version) return cached.tracks;
-      const tracks = parse(await allPages(path, first));
+      const items = await allPages(path, first);
+      const tracks = parse(items);
+      others.set(id, items.length - tracks.length);
       if (version) cache.set(id, { version, tracks });
       return tracks;
     },
+
+    otherItems: (id) => others.get(id) ?? 0,
 
     async createPlaylist(name) {
       const p = await call('/me/playlists', {

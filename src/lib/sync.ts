@@ -16,7 +16,7 @@ export function planSync(current: string[], desired: string[]): WritePlan {
   return { strategy: incremental ? 'incremental' : 'replace', added, removed };
 }
 
-export type SyncPatch = Partial<Pick<SmartPlaylist, 'targetId' | 'syncedName' | 'lastSync' | 'trackCount' | 'error'>>;
+export type SyncPatch = Partial<Pick<SmartPlaylist, 'targetId' | 'lastSync' | 'trackCount' | 'error'>>;
 
 export interface SyncHooks {
   /** Called as soon as there is something to persist, so a later failure can't lose a new targetId. */
@@ -24,10 +24,11 @@ export interface SyncHooks {
   log(entry: Omit<LogEntry, 'id' | 'at'>): void;
 }
 
-const describe = (plan: WritePlan) => {
+const describe = (plan: WritePlan, others: number) => {
   const parts = [];
   if (plan.added.length) parts.push(`+${plan.added.length} agregados`);
-  if (plan.removed.length) parts.push(`−${plan.removed.length} quitados`);
+  const removed = plan.removed.length + others;
+  if (removed) parts.push(`−${removed} quitados`);
   return parts.join(', ') || 'orden actualizado';
 };
 
@@ -44,40 +45,42 @@ async function syncOne(
   if (list.rules.length === 0 || !list.rules.every(isRuleComplete)) {
     throw new Error('Hay reglas incompletas.');
   }
-  if (list.targetId && !playlists.has(list.targetId)) {
+  const target = list.targetId ? playlists.get(list.targetId) : undefined;
+  if (list.targetId && !target) {
     throw new Error('La playlist destino no está en tu biblioteca. Si la borraste, usa “Volver a crear”.');
   }
 
   const desired = evaluate(await provider.getTracks(list.sourceId, force), list);
   let { targetId } = list;
   let current: string[] = [];
+  let others = 0;
   const created = !targetId;
 
   if (!targetId) {
     const target = await provider.createPlaylist(list.name);
     targetId = target.id;
     playlists.set(target.id, target);
-    hooks.patch(list.id, { targetId, syncedName: list.name });
+    hooks.patch(list.id, { targetId });
   } else {
-    if (list.syncedName !== list.name) {
+    if (target && target.name !== list.name) {
       await provider.renamePlaylist(targetId, list.name);
-      const target = playlists.get(targetId)!;
       playlists.set(targetId, { ...target, name: list.name });
-      hooks.patch(list.id, { syncedName: list.name });
     }
     current = (await provider.getTracks(targetId, force)).map((t) => t.uri);
+    others = provider.otherItems?.(targetId) ?? 0;
   }
 
   const plan = planSync(current, desired.map((t) => t.uri));
+  // Items that aren't tracks can only be removed by replacing the whole playlist.
+  if (others) plan.strategy = 'replace';
   if (plan.strategy !== 'none') await provider.writePlaylist(targetId, plan, desired);
 
-  const target = playlists.get(targetId)!;
-  playlists.set(targetId, { ...target, total: desired.length });
+  playlists.set(targetId, { ...playlists.get(targetId)!, total: desired.length });
   hooks.patch(list.id, { lastSync: new Date().toISOString(), trackCount: desired.length, error: undefined });
   if (created) {
     hooks.log({ playlistName: list.name, kind: 'created', message: `Playlist creada con ${desired.length} temas` });
   } else if (plan.strategy !== 'none') {
-    hooks.log({ playlistName: list.name, kind: 'updated', message: describe(plan) });
+    hooks.log({ playlistName: list.name, kind: 'updated', message: describe(plan, others) });
   }
 }
 

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSpotifyProvider, toTrack } from './spotify';
-import { LIKED_ID } from './types';
+import { syncAll } from './sync';
+import { LIKED_ID, type SmartPlaylist } from './types';
 
 const raw = (id: string, extra = {}) => ({
   id,
@@ -188,5 +189,27 @@ describe('Spotify provider', () => {
     vi.setSystemTime(now + seconds * 1000);
     await expect(provider.getTracks('p')).resolves.toMatchObject([{ id: 'track' }]);
     expect(calls).toHaveLength(2);
+  });
+
+  it('replaces a destination holding local files or episodes added by hand', async () => {
+    const list: SmartPlaylist = {
+      id: 'l', name: 'S', sourceId: 'src', targetId: 'dst', match: 'all', sort: 'source', limit: null,
+      rules: [{ id: 'r', field: 'artist', op: 'contains', value: 'Soda', value2: '' }],
+    };
+    const extras = [raw('local', { is_local: true }), raw('ep', { type: 'episode' })];
+    const { calls, provider } = fake((url) => {
+      if (url.startsWith('/me/tracks')) return { total: 0, items: [] };
+      if (url.startsWith('/me/playlists')) {
+        return { items: ['src', 'dst'].map((id) => ({ id, name: 'S', snapshot_id: '1', items: { total: 1 } })) };
+      }
+      const items = url.includes('/dst/') ? [raw('a'), ...extras] : [raw('a')];
+      return { items: items.map((item) => ({ item })) };
+    });
+    const log: string[] = [];
+    await syncAll(provider, [list], { patch: () => {}, log: (entry) => log.push(entry.message) });
+    expect(calls.filter((c) => c.method !== 'GET').map((c) => [c.method, c.body])).toEqual([
+      ['PUT', { uris: ['spotify:track:a'] }],
+    ]);
+    expect(log).toEqual(['−2 quitados']);
   });
 });

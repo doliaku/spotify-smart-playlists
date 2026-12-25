@@ -5,7 +5,7 @@ import { RuleBuilder } from './components/RuleBuilder';
 import { Sidebar, type Selection } from './components/Sidebar';
 import { SyncLog } from './components/SyncLog';
 import { TrackTable } from './components/TrackTable';
-import { clearTokens, getAccessToken, getTokens, isValidClientId, startLogin } from './lib/auth';
+import { clearTokens, getAccessToken, getSession, getTokens, isValidClientId, startLogin } from './lib/auth';
 import { addToDemoPlaylist, createDemoData, createDemoLibrary, createDemoProvider, type DemoLibrary } from './lib/demo';
 import { describeCriteria } from './lib/labels';
 import { SpotifyError } from './lib/errors';
@@ -28,7 +28,9 @@ const codeOf = (error: Error | null) => (error instanceof SpotifyError ? error.c
 
 export default function App({ loginError }: { loginError: Error | null }) {
   const [mode, setMode] = useState<Mode>(() => (getTokens() && load('mode', () => 'demo') === 'spotify' ? 'spotify' : 'demo'));
-  const [user, setUser] = useState<{ id: string; name: string } | null>(null);
+  const [session, setSession] = useState(getSession);
+  const [account, setUser] = useState<{ session: string; id: string; name: string } | null>(null);
+  const user = account?.session === session ? account : null;
   const [error, setError] = useState('');
   const [notice, setNotice] = useState(loginError);
   const [sessionError, setSessionError] = useState<SpotifyError | null>(null);
@@ -48,7 +50,14 @@ export default function App({ loginError }: { loginError: Error | null }) {
   const noticeCode = codeOf(notice);
   const canRetryLogin = noticeCode === 'invalid_client' || noticeCode === 'auth_cancelled' || noticeCode === 'auth_state_mismatch';
 
-  const spotify = useMemo(() => createSpotifyProvider(getAccessToken), []);
+  const spotify = useMemo(
+    () => createSpotifyProvider(
+      (forceRefresh) => getAccessToken(forceRefresh, session),
+      undefined,
+      () => { if (getSession() === session) clearTokens(); },
+    ),
+    [session],
+  );
   const demo = useMemo(
     () => createDemoProvider(readDemoLibrary, (library) => save('demo.library', library)),
     [],
@@ -93,11 +102,14 @@ export default function App({ loginError }: { loginError: Error | null }) {
     if (mode !== 'spotify') return;
     let cancelled = false;
     spotify.getUser().then(
-      (me) => !cancelled && (setUser(me), setError('')),
+      (me) => !cancelled && (setUser({ session, ...me }), setError('')),
       (e) => !cancelled && handleError(e),
     );
     return () => void (cancelled = true);
-  }, [mode, spotify, userAttempt, handleError]);
+  }, [mode, session, spotify, userAttempt, handleError]);
+
+  // An open editor belongs to the account it was opened under.
+  useEffect(() => setEditing(null), [session]);
 
   const running = useRef(false);
   const queued = useRef<boolean | null>(null);
@@ -164,7 +176,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
     setPlaylists([]);
     setShown(null);
     if (dataKey) void latestSync.current();
-  }, [dataKey]);
+  }, [dataKey, provider]);
 
   useEffect(() => {
     if (sessionError || rateLimitUntil) return;
@@ -196,10 +208,22 @@ export default function App({ loginError }: { loginError: Error | null }) {
   }, [rateLimitUntil]);
 
   useEffect(() => {
-    const onStorage = () => setRevision((r) => r + 1);
+    const onStorage = () => {
+      // Another tab may have connected a different account or disconnected.
+      const nextSession = getSession();
+      if (nextSession !== session) {
+        recovery.current = { expired: false, until: 0 };
+        setSessionError(null);
+        setRateLimitUntil(0);
+        setError('');
+        setLastRun(null);
+        setSession(nextSession);
+      }
+      setRevision((r) => r + 1);
+    };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, []);
+  }, [session]);
 
   const smart = data.smartPlaylists;
   const selected = selection.kind === 'smart' ? smart.find((s) => s.id === selection.id) ?? smart[0] : undefined;
@@ -227,6 +251,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
     setNotice(null);
     save('mode', next);
     setMode(next);
+    setSession(getSession());
     setUser(null);
     setError('');
     setEditing(null);
