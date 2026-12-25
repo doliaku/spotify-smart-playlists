@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { LIMIT_UNITS, SORT_LABELS } from '../lib/labels';
 import { completeRules, evaluate, isRuleComplete, parseLimit } from '../lib/rules';
-import type { LimitUnit, MusicProvider, PlaylistInfo, SmartPlaylist, SortKey, Track } from '../lib/types';
+import type { LimitUnit, MusicProvider, PlaylistInfo, SmartPlaylist, SortKey, Track, RuleNode } from '../lib/types';
 import { newRule, RuleList } from './RuleList';
 import { TrackTable } from './TrackTable';
 
@@ -13,6 +13,9 @@ interface Props {
   onSave(list: SmartPlaylist): void;
   onCancel(): void;
 }
+
+const hasValue = (rule: RuleNode): boolean =>
+  'rules' in rule ? rule.rules.some(hasValue) : Boolean(rule.value.trim() || (rule.op === 'between' && rule.value2?.trim()));
 
 export function RuleBuilder({ initial, sources, provider, withPopularity, onSave, onCancel }: Props) {
   const [list, setList] = useState<SmartPlaylist>(
@@ -51,6 +54,7 @@ export function RuleBuilder({ initial, sources, provider, withPopularity, onSave
   }, [list.sourceId, provider, version]);
 
   const source = loaded?.id === list.sourceId ? loaded : null;
+  const hasRuleValue = list.rules.some(hasValue);
   const complete = list.rules.length > 0 && list.rules.every(isRuleComplete);
   const preview = useMemo(
     () => evaluate(source?.tracks ?? [], { ...list, rules: completeRules(list.rules) }),
@@ -142,19 +146,28 @@ export function RuleBuilder({ initial, sources, provider, withPopularity, onSave
           Cancelar
         </button>
         {!valid && (
-          <span className="text-sm text-amber-300">
+          <span className="text-sm text-neutral-400">
             {!hasSource
               ? 'Elige una lista origen para guardarla.'
-              : complete
-                ? 'Ponle un nombre para guardarla.'
-                : 'Completa todas las reglas para guardarla.'}
+              : !hasRuleValue && !list.name.trim()
+                ? 'Para guardar la playlist, escribe un nombre y completa todas las reglas.'
+                : complete
+                  ? 'Ponle un nombre para guardarla.'
+                  : 'Completa todas las reglas para guardarla.'}
           </span>
         )}
         <span className="text-sm text-neutral-400" role="status">
-          {source?.error ?? (source ? `Vista previa: ${preview.length} de ${source.tracks.length} temas` : 'Cargando lista origen…')}
+          {source?.error ?? (source ? hasRuleValue && `Vista previa: ${preview.length} de ${source.tracks.length} temas` : 'Cargando lista origen…')}
         </span>
       </div>
-      {source && <TrackTable tracks={preview} withPopularity={withPopularity} withAdded />}
+      {(source || !hasRuleValue) && (
+        <TrackTable
+          tracks={preview}
+          withPopularity={withPopularity}
+          withAdded
+          emptyMessage={hasRuleValue ? undefined : 'Escribe un valor en las reglas para ver los temas que coinciden.'}
+        />
+      )}
     </form>
   );
 }

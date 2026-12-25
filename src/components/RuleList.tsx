@@ -117,17 +117,18 @@ export function RuleList({ match, rules, withPopularity, nested, onChange }: Pro
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2 text-sm">
-        Cumplir
-        <select
-          className="field"
-          aria-label={nested ? 'Combinar reglas del grupo' : 'Combinar reglas'}
-          value={match}
-          onChange={(e) => onChange({ match: e.target.value as RuleGroup['match'] })}
-        >
-          <option value="all">todas</option>
-          <option value="any">cualquiera</option>
-        </select>
-        de las siguientes reglas:
+        Si cumple
+        <span>
+          <select
+            className="field"
+            aria-label={nested ? 'Combinar reglas del grupo' : 'Combinar reglas'}
+            value={match}
+            onChange={(e) => onChange({ match: e.target.value as RuleGroup['match'] })}
+          >
+            <option value="all">todas las reglas</option>
+            <option value="any">al menos una regla</option>
+          </select>:
+        </span>
       </div>
 
       {rules.map((rule) =>

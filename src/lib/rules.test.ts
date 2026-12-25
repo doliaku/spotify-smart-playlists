@@ -106,7 +106,7 @@ describe('rule groups', () => {
 
   it('describes groups with parentheses', () => {
     expect(describeCriteria(criteria({ rules: [bands, eighties], limit: 2, limitUnit: 'hours' }))).toBe(
-      '(Artista / Banda es Soda Stereo o Artista / Banda es Charly García) y Año / Época está entre 1980 y 1989 · máx. 2 horas',
+      '(Artista es Soda Stereo o Artista es Charly García) y Año está entre 1980 y 1989 · máx. 2 horas',
     );
   });
 });

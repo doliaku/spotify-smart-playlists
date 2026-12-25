@@ -61,7 +61,8 @@ function describeRule(r: RuleNode): string {
     : r.op === 'between'
       ? `${r.value} y ${r.value2}`
       : r.value;
-  return `${FIELD_LABELS[r.field]} ${opsFor(r.field)[r.op]} ${value}`;
+  const field = r.field === 'artist' ? 'Artista' : r.field === 'year' ? 'Año' : FIELD_LABELS[r.field];
+  return `${field} ${opsFor(r.field)[r.op]} ${value}`;
 }
 
 const describeRules = (match: Criteria['match'], rules: RuleNode[]) =>
@@ -69,7 +70,7 @@ const describeRules = (match: Criteria['match'], rules: RuleNode[]) =>
 
 export function describeCriteria({ match, rules, sort, limit, limitUnit = 'tracks' }: Criteria): string {
   const extras = [
-    sort !== 'source' && `orden: ${SORT_LABELS[sort]}`,
+    sort !== 'source' && `Orden: ${SORT_LABELS[sort]}`,
     limit && `máx. ${limit} ${LIMIT_UNITS[limitUnit]}`,
   ].filter(Boolean);
   return [describeRules(match, rules), ...extras].join(' · ');

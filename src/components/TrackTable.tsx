@@ -9,11 +9,12 @@ interface Props {
   tracks: Track[];
   withPopularity: boolean;
   withAdded?: boolean;
+  emptyMessage?: string;
 }
 
-export function TrackTable({ tracks, withPopularity, withAdded }: Props) {
+export function TrackTable({ tracks, withPopularity, withAdded, emptyMessage = 'Sin temas.' }: Props) {
   if (tracks.length === 0) {
-    return <p className="rounded-md border border-dashed border-line p-6 text-center text-sm text-neutral-500">Sin temas.</p>;
+    return <p className="rounded-md border border-dashed border-line p-6 text-center text-sm text-neutral-500">{emptyMessage}</p>;
   }
   return (
     <div className="overflow-x-auto rounded-md border border-line">
