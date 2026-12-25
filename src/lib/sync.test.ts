@@ -224,6 +224,15 @@ describe('previewDemoTrack', () => {
 });
 
 describe('demo library', () => {
+  it('gives a custom demo track zero plays instead of NaN', async () => {
+    const id = 'demo-custom-9df08d16-ce1d-4e53-90a8-e63646c976b5';
+    const library = createDemoLibrary();
+    const updated = addToDemoPlaylist(library, LIKED_ID, { ...library.catalog[0], id, uri: `demo:track:${id}` });
+    const tracks = await createDemoProvider(() => updated, () => {}).getTracks(LIKED_ID);
+    expect(tracks.find((track) => track.id === id)?.playCount).toBe(0);
+    expect(tracks.every((track) => Number.isInteger(track.playCount))).toBe(true);
+  });
+
   it('dates additions so date rules pick up only what is new', async () => {
     const { lists, run, titles, add } = setup();
     lists[0].rules = [{ id: 'r', field: 'added', op: 'inLast', value: '1', value2: 'days' }];
