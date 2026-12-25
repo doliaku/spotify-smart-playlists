@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AddTrackModal } from './components/AddTrackModal';
 import { ConnectModal } from './components/ConnectModal';
+import { HeaderMenu } from './components/HeaderMenu';
 import { RuleBuilder } from './components/RuleBuilder';
 import { Sidebar, type Selection } from './components/Sidebar';
-import { SpotifyActionsExport } from './components/SpotifyActionsExport';
 import { SyncLog } from './components/SyncLog';
 import { TrackTable } from './components/TrackTable';
 import {
-  browserProvider, clearTokens, connectSpotify, getAccessToken, getSession, getSpotifyState, getStaticRefreshToken, hasRejectedSession, hasSession, isStaticMode, isValidClientId, logout, startLogin,
+  browserProvider, clearTokens, connectSpotify, getAccessToken, getSession, getSpotifyState, hasRejectedSession, hasSession, isStaticMode, logout, preferredClientId, startLogin,
   syncSpotifyLists, updateSpotifyLists,
   type SpotifyDefinition, type SpotifyState,
 } from './lib/auth';
@@ -404,8 +404,8 @@ export default function App({ loginError }: { loginError: Error | null }) {
   };
 
   const reconnect = async () => {
-    const clientId = load('clientId', () => '');
-    if (!isValidClientId(clientId)) {
+    const clientId = preferredClientId();
+    if (!clientId) {
       setConnecting(true);
       return;
     }
@@ -550,11 +550,17 @@ export default function App({ loginError }: { loginError: Error | null }) {
         <button className="btn max-sm:px-3" onClick={() => void sync(true)} disabled={busy || syncPaused}>
           ⟳ Sincronizar ahora
         </button>
-        {getStaticRefreshToken(session) && <SpotifyActionsExport key={session} session={session} busy={busy} />}
         {mode === 'demo' ? (
-          <button className="btn-primary max-sm:px-3" onClick={() => (hasSession() ? switchMode('spotify') : setConnecting(true))}>
-            Conectar con Spotify
-          </button>
+          <>
+            <button className="btn-primary max-sm:px-3" onClick={() => (hasSession() ? switchMode('spotify') : void reconnect())}>
+              Conectar con Spotify
+            </button>
+            {!hasSession() && preferredClientId() && (
+              <button className="text-xs text-neutral-400 underline" onClick={() => setConnecting(true)}>
+                Usar otro Client ID
+              </button>
+            )}
+          </>
         ) : (
           <>
             <button className="btn" onClick={viewDemo} disabled={disconnecting}>
@@ -565,6 +571,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
             </button>
           </>
         )}
+        <HeaderMenu key={session} session={session} busy={busy} />
       </header>
 
       {mode === 'demo' && (

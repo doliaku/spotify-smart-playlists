@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
-import { invalidClientIdMessage, isStaticMode, isValidClientId, redirectUri, startLogin } from '../lib/auth';
+import { invalidClientIdMessage, isStaticMode, isValidClientId, preferredClientId, redirectUri, startLogin } from '../lib/auth';
 import { load, save } from '../lib/storage';
 import { Modal } from './Modal';
 
 export function ConnectModal({ onClose }: { onClose(): void }) {
-  const [clientId, setClientId] = useState(() => load('clientId', () => ''));
+  const [clientId, setClientId] = useState(() => load('clientId', preferredClientId));
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
 

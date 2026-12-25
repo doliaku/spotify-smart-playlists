@@ -73,14 +73,16 @@ sincronizar una copia de las reglas cada 30 minutos aunque la app esté cerrada.
    sobre `main` si el despliegue del merge no se ejecutó.
 2. En tu [Spotify Developer Dashboard](https://developer.spotify.com/dashboard), guardá exactamente
    `https://doliaku.github.io/spotify-smart-playlists/callback` en **Redirect URIs**. Abrí el sitio, elegí
-   **Conectar con Spotify** e ingresá el Client ID de esa misma app.
-3. Guardá y sincronizá tus reglas en el sitio para que se creen los destinos. En la barra superior del sitio,
+   **Conectar con Spotify** e ingresá el Client ID de esa misma app. Si el repositorio tiene el secreto
+   `SPOTIFY_CLIENT_ID` al publicar, el sitio lo incluye y conecta con un clic (**Usar otro Client ID** permite usar
+   otra app). El Client ID queda visible en el sitio publicado; no es una contraseña.
+3. Guardá y sincronizá tus reglas en el sitio para que se creen los destinos. En el menú **☰** de la barra superior,
    usá **Exportar reglas** y reemplazá `smart-playlists.json` en `main` con el archivo descargado. Volvé a exportar
    y actualizar el archivo si cambiás, borrás o volvés a crear una lista. Si el repositorio es público, el JSON también
    lo es: incluye nombres, IDs de origen y destino y reglas, pero nunca credenciales.
 4. En [Settings → Secrets and variables → Actions](https://github.com/doliaku/spotify-smart-playlists/settings/secrets/actions),
    creá dos **repository secrets**: `SPOTIFY_CLIENT_ID` con tu Client ID y `SPOTIFY_REFRESH_TOKEN` con lo que copia
-   **Copiar token de renovación**. No pegues el token en el JSON, el historial ni en un comentario.
+   **Copiar token de renovación** (en el mismo menú; **Copiar Client ID** copia el otro valor). No pegues el token en el JSON, el historial ni en un comentario.
 5. Verificá que [GitHub Actions](https://github.com/doliaku/spotify-smart-playlists/settings/actions) esté habilitado y
    ejecutá [Sync Spotify playlists](https://github.com/doliaku/spotify-smart-playlists/actions/workflows/sync-playlists.yml)
    con **Run workflow** sobre `main`. Los próximos intentos se programan a los minutos 0 y 30 de cada hora (UTC);
