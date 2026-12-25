@@ -9,6 +9,7 @@ export interface Track {
   /** 0-100. Only the demo catalog has it: Spotify's Personal tier does not return it. */
   popularity: number | null;
   playCount?: number;
+  albumImageUrl?: string;
   /** ISO date the track was added to the list it was read from. */
   addedAt?: string | null;
   /** Same order as `artists`. */
@@ -119,4 +120,7 @@ export interface MusicProvider {
   createPlaylist(name: string): Promise<PlaylistInfo>;
   renamePlaylist(id: string, name: string): Promise<void>;
   writePlaylist(id: string, plan: WritePlan, desired: Track[]): Promise<void>;
+  artistImage?(artistId: string): Promise<string | undefined>;
+  /** `jpeg` is the image in Base64, without the data URL prefix. */
+  uploadCover?(id: string, jpeg: string): Promise<void>;
 }

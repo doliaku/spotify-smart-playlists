@@ -27,6 +27,7 @@ export function toTrack(raw: any): Track | null {
     year: year > 0 ? year : null,
     durationMs: raw.duration_ms,
     popularity: raw.popularity ?? null,
+    albumImageUrl: raw.album?.images?.[0]?.url,
   };
 }
 
@@ -174,6 +175,35 @@ export function createSpotifyProvider(
     return tracks.map((t) => ({ ...t, genres: [...new Set(t.artistIds?.flatMap((id) => genres.get(id) ?? []))] }));
   }
 
+  async function artistImage(artistId: string): Promise<string | undefined> {
+    return (await call(`/artists/${artistId}`)).images?.[0]?.url;
+  }
+
+  async function uploadCover(id: string, jpeg: string) {
+    checkCooldown();
+    const response = await fetcher(`${API}/playlists/${id}/images`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${await getToken(false)}`, 'Content-Type': 'image/jpeg' },
+      body: jpeg,
+    }).catch(() => { throw spotifyNetworkError(); });
+    if (response.ok) return;
+    // Spotify answers 401 or 403 to a sign-in without the scope: that must not close the session.
+    if (response.status === 401 || response.status === 403) {
+      throw new SpotifyError(
+        'api_error',
+        'Para subir portadas, toca “Desconectar” y vuelve a conectar Spotify una vez (permiso ugc-image-upload).',
+        undefined,
+        403,
+      );
+    }
+    if (response.status === 429) {
+      const seconds = retryAfterSeconds(response.headers.get('Retry-After'));
+      blockedUntil = Math.max(blockedUntil, Date.now() + seconds * 1000);
+      throw rateLimited(seconds);
+    }
+    throw new SpotifyError('api_error', `Spotify respondió ${response.status} al subir la portada.`, undefined, response.status);
+  }
+
   async function recordRecentlyPlayed(force = false) {
     if (!playCounts) return;
     if (recording) return recording;
@@ -203,6 +233,8 @@ export function createSpotifyProvider(
 
   return {
     withGenres,
+    artistImage,
+    uploadCover,
     recordRecentlyPlayed,
 
     async withPlayCounts(tracks) {

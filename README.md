@@ -37,6 +37,11 @@ La app arranca en **modo demo**, sin cuenta de Spotify.
 - Todas las tablas muestran «Género»: el del artista, según MusicBrainz.
 - «Tus más escuchados» usa los primeros 50 temas de cada período y pide el permiso `user-top-read`: una sesión
   anterior tiene que desconectar y volver a conectar.
+- La portada (automática con las tapas, foto de Wikimedia Commons o imagen propia) se genera en el navegador al guardar
+  y se sube a Spotify cuando la playlist ya existe, con la app abierta. Pide el permiso `ugc-image-upload`: una sesión
+  anterior tiene que desconectar y volver a conectar. La miniatura queda guardada solo en ese navegador.
+- La portada automática no se regenera cuando cambian los temas: vuelve a guardar la playlist para actualizarla.
+- Buscar foto envía el texto buscado a Wikimedia; revisa la licencia de cada foto antes de compartirla.
 - No se copian archivos locales ni episodios.
 
 ## Publicación
