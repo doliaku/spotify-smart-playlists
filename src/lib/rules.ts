@@ -15,7 +15,7 @@ export const normalize = (text: string) =>
 /** Years are four digits and popularity a plain number; durations are "m:ss" or minutes, returned in seconds. */
 export function parseNumber(field: NumberField, raw: string | undefined): number | null {
   const text = (raw ?? '').trim().replace(',', '.');
-  if (field === 'year') return /^\d{4}$/.test(text) ? Number(text) : null;
+  if (field === 'year') return /^\d{4}(\.0+)?$/.test(text) ? Number(text) : null;
   if (field === 'duration') {
     const clock = /^(\d+):([0-5]\d)$/.exec(text);
     if (clock) return Number(clock[1]) * 60 + Number(clock[2]);
