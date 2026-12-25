@@ -302,6 +302,20 @@ describe('server-only Spotify sync', () => {
     expect(await (await api('state')).json()).toMatchObject({ smartPlaylists: [{ id: list.id }] });
   });
 
+  it('only acknowledges a browser migration when it actually imports the rules', async () => {
+    await listen(false);
+    await connect();
+    const migrate = { smartPlaylists: [list], migrate: true };
+    expect(await (await api('state')).json()).toMatchObject({ canImport: true });
+    expect(await (await api('smart-playlists', 'PUT', migrate)).json()).toMatchObject({
+      imported: true,
+      canImport: false,
+      smartPlaylists: [{ id: list.id }],
+    });
+    expect(await (await api('smart-playlists', 'PUT', { ...migrate, smartPlaylists: [{ ...list, id: 'other' }] })).json())
+      .toMatchObject({ imported: false, canImport: false, smartPlaylists: [{ id: list.id }] });
+  });
+
   it('requires the session key, validates definitions, and preserves managed data unless recreating', async () => {
     await listen(false);
     expect((await api('auth/session', 'POST', {})).status).toBe(400);
@@ -323,6 +337,7 @@ describe('server-only Spotify sync', () => {
     expect((await api('smart-playlists', 'PUT', { smartPlaylists: [{ ...list, targetId: null }] })).status).toBe(200);
     expect(await (await api('sync', 'POST')).json()).toMatchObject({ smartPlaylists: [{ targetId: 'target-2' }] });
     await api('smart-playlists', 'PUT', { smartPlaylists: [] });
-    expect(await (await api('smart-playlists', 'PUT', { smartPlaylists: [list], migrate: true })).json()).toMatchObject({ smartPlaylists: [] });
+    expect(await (await api('smart-playlists', 'PUT', { smartPlaylists: [list], migrate: true })).json())
+      .toMatchObject({ imported: false, canImport: false, smartPlaylists: [] });
   });
 });

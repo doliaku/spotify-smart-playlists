@@ -120,6 +120,7 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
       connected: Boolean(account.tokens),
       user: account.user,
       smartPlaylists: account.smartPlaylists,
+      canImport: !account.configured && !account.smartPlaylists.length,
       log: account.log,
       lastRun: account.lastRun ?? null,
       lastError: account.lastError ?? null,
@@ -268,7 +269,7 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
         return true;
       });
       if (changed && account.smartPlaylists.length) startRun(account);
-      return state(account);
+      return { ...state(account), ...(migrate && { imported: changed }) };
     },
   };
 }

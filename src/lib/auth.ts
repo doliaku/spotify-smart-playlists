@@ -28,6 +28,8 @@ interface Session {
 export interface SpotifyState extends ModeData {
   user: { id: string; name: string };
   connected: boolean;
+  canImport: boolean;
+  imported?: boolean;
   syncing: boolean;
   lastRun: string | null;
   lastError: string | null;

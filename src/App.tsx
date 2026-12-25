@@ -88,9 +88,9 @@ export default function App({ loginError }: { loginError: string }) {
         if (state.connected) {
           const legacyKey = `data.spotify.${state.user.id}`;
           const legacy = readData(legacyKey).smartPlaylists;
-          if (legacy.length) {
-            if (!state.smartPlaylists.length) state = await updateSpotifyLists(session, legacy, true);
-            save(legacyKey, emptyData());
+          if (legacy.length && state.canImport) {
+            state = await updateSpotifyLists(session, legacy, true);
+            if (state.imported) save(legacyKey, emptyData());
           }
           if (!active()) return;
           if (edit) state = await updateSpotifyLists(session, edit(state.smartPlaylists));
