@@ -4,7 +4,7 @@
   "description": "Playlists inteligentes para Spotify, al estilo del viejo iTunes.",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build && mkdir -p dist/callback && cp dist/index.html dist/callback/index.html",
+    "build": "tsc --noEmit && vite build && node -e \"require('fs').cpSync('dist/index.html','dist/callback/index.html')\"",
     "start": "node server/index.js",
     "test": "vitest run"
   },
