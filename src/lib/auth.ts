@@ -120,6 +120,27 @@ export function clearTokens() {
 }
 
 export const isValidClientId = (id: string): boolean => /^[0-9a-f]{32}$/i.test(id.trim());
+/** The app this build signs in with, so that nobody has to paste its Client ID. */
+const builtInClientId = () => import.meta.env.VITE_SPOTIFY_CLIENT_ID?.trim() ?? '';
+
+/** The Client ID to sign in with without asking: the last one typed, or the build's. */
+export function preferredClientId(): string {
+  return [load('clientId', () => ''), builtInClientId()].find(isValidClientId)?.trim() ?? '';
+}
+
+/** Remembers a Client ID of one's own. The build's isn't kept, so that changing it reaches everyone. */
+function rememberClientId(id: string) {
+  if (id === builtInClientId()) localStorage.removeItem('ssp.clientId');
+  else save('clientId', id);
+}
+
+/** The Client ID this browser holds, connected or not. */
+export function getStaticClientId(): string | null {
+  if (!isStaticMode()) return null;
+  const saved = getTokens();
+  return (saved && !('sessionKey' in saved) ? saved.clientId : load('clientId', () => '')) || null;
+}
+
 export const invalidClientIdMessage =
   'Un Client ID de Spotify tiene 32 caracteres hexadecimales (0–9, a–f). Copialo desde el Spotify Developer Dashboard.';
 function assertSession(expected: string) {
@@ -496,6 +517,7 @@ export async function completeLogin(search: string) {
     redirect_uri: redirectUri(),
     code_verifier: pending.verifier,
   });
+  rememberClientId(pending.clientId);
   if (isStaticMode()) {
     if (getSession() !== expected) assertSession(expected);
     localStorage.setItem(TOKENS_KEY, JSON.stringify({ ...tokens, session: randomString() }));

@@ -1,8 +1,9 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
-import { getStaticSmartPlaylists } from '../lib/auth';
+import { getStaticSmartPlaylists, preferredClientId } from '../lib/auth';
 import { rateLimited } from '../lib/errors';
+import { MenuItems } from './HeaderMenu';
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -25,18 +26,45 @@ function browser(entries: Record<string, unknown>) {
 
 const tokens = { clientId: 'a'.repeat(32), accessToken: 'a', refreshToken: 'r', expiresAt: 0, session: 's' };
 
-describe('GitHub Actions controls', () => {
-  it.each(['spotify', 'demo'])('are on screen with a stored token before Spotify answers, in %s mode', (mode) => {
+const menu = () => renderToStaticMarkup(<MenuItems session="s" busy={false} notice="" setNotice={() => {}} />);
+
+describe('header menu', () => {
+  it.each(['spotify', 'demo'])('is a closed hamburger with a stored token before Spotify answers, in %s mode', (mode) => {
     browser({ 'ssp.tokens': tokens, 'ssp.mode': mode });
     const html = renderToStaticMarkup(<App loginError={rateLimited(30)} />);
-    expect(html).toContain('Copiar token de renovación');
-    expect(html).toContain('Exportar reglas');
-    expect(html).not.toContain('<details');
+    expect(html).toContain('aria-label="Menú" aria-expanded="false"');
+    expect(html).not.toContain('Copiar token de renovación');
+    expect(menu()).toContain('Copiar Client ID');
+    expect(menu()).toContain('Copiar token de renovación');
+    expect(menu()).toContain('Exportar reglas');
   });
 
-  it('are absent without a stored token', () => {
+  it('keeps only the Client ID after disconnecting', () => {
+    browser({ 'ssp.clientId': tokens.clientId });
+    expect(renderToStaticMarkup(<App loginError={null} />)).toContain('aria-label="Menú"');
+    expect(menu()).toContain('Copiar Client ID');
+    expect(menu()).not.toContain('Copiar token de renovación');
+  });
+
+  it('is absent with nothing stored, even when the build has a Client ID', () => {
     browser({});
-    expect(renderToStaticMarkup(<App loginError={null} />)).not.toContain('Copiar token de renovación');
+    vi.stubEnv('VITE_SPOTIFY_CLIENT_ID', tokens.clientId);
+    expect(renderToStaticMarkup(<App loginError={null} />)).not.toContain('aria-label="Menú"');
+  });
+});
+
+describe('the Client ID to sign in with', () => {
+  const built = 'b'.repeat(32);
+  const typed = 'c'.repeat(32);
+
+  it('is the last one typed, else the one in the build', () => {
+    browser({});
+    expect(preferredClientId()).toBe('');
+    vi.stubEnv('VITE_SPOTIFY_CLIENT_ID', built);
+    expect(preferredClientId()).toBe(built);
+    expect(renderToStaticMarkup(<App loginError={null} />)).toContain('Usar otro Client ID');
+    localStorage.setItem('ssp.clientId', JSON.stringify(typed));
+    expect(preferredClientId()).toBe(typed);
   });
 });
 
