@@ -1,4 +1,5 @@
-import { LIKED_ID, type ModeData, type MusicProvider, type Track } from './types';
+import { evaluate } from './rules';
+import { LIKED_ID, type ModeData, type MusicProvider, type SmartPlaylist, type Track } from './types';
 
 export interface DemoLibrary {
   catalog: Track[];
@@ -136,7 +137,23 @@ export function addToDemoPlaylist(library: DemoLibrary, playlistId: string, trac
   return next;
 }
 
-export function createDemoProvider(read: () => DemoLibrary, write: (library: DemoLibrary) => void): MusicProvider {
+const tracksInPlaylist = (library: DemoLibrary, playlist: DemoLibrary['playlists'][number]): Track[] => {
+  const byId = new Map(library.catalog.map((track) => [track.id, track]));
+  return playlist.trackIds.map((id) => byId.get(id)!);
+};
+
+export function previewDemoTrack(library: DemoLibrary, sourceId: string, track: Track, smart: SmartPlaylist[]): SmartPlaylist[] {
+  const next = addToDemoPlaylist(library, sourceId, track);
+  const source = next.playlists.find((p) => p.id === sourceId);
+  if (!source) return [];
+  const tracks = tracksInPlaylist(next, source);
+  return smart.filter((list) => list.sourceId === sourceId && evaluate(tracks, list).some((t) => t.id === track.id));
+}
+
+export function createDemoProvider(
+  read: () => DemoLibrary,
+  write: (library: DemoLibrary) => void,
+): MusicProvider & { removeTrackFromSource(sourceId: string, trackId: string): void } {
   const find = (library: DemoLibrary, id: string) => {
     const playlist = library.playlists.find((p) => p.id === id);
     if (!playlist) throw new Error('No se encontró la playlist.');
@@ -154,8 +171,13 @@ export function createDemoProvider(read: () => DemoLibrary, write: (library: Dem
     },
     async getTracks(id) {
       const library = read();
-      const byId = new Map(library.catalog.map((t) => [t.id, t]));
-      return find(library, id).trackIds.map((trackId) => byId.get(trackId)!);
+      return tracksInPlaylist(library, find(library, id));
+    },
+    removeTrackFromSource(sourceId, trackId) {
+      update(sourceId, (source) => {
+        if (source.managed) throw new Error('No se pueden quitar temas de una playlist inteligente.');
+        source.trackIds = source.trackIds.filter((id) => id !== trackId);
+      });
     },
     async createPlaylist(name) {
       const library = read();

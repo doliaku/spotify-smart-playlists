@@ -5,7 +5,12 @@ const clock = (ms: number) => {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 };
 
-export function TrackTable({ tracks, withPopularity, emptyMessage = 'Sin temas.' }: { tracks: Track[]; withPopularity: boolean; emptyMessage?: string }) {
+export function TrackTable({ tracks, withPopularity, emptyMessage = 'Sin temas.', onRemoveTrack }: {
+  tracks: Track[];
+  withPopularity: boolean;
+  emptyMessage?: string;
+  onRemoveTrack?: (track: Track) => void;
+}) {
   if (tracks.length === 0) {
     return <p className="rounded-md border border-dashed border-line p-6 text-center text-sm text-neutral-500">{emptyMessage}</p>;
   }
@@ -19,6 +24,7 @@ export function TrackTable({ tracks, withPopularity, emptyMessage = 'Sin temas.'
                 {h}
               </th>
             ))}
+            {onRemoveTrack && <th role="columnheader" scope="col" className="px-3 py-2 text-right font-semibold">Acciones</th>}
           </tr>
         </thead>
         <tbody role="rowgroup" className="max-sm:block">
@@ -33,6 +39,13 @@ export function TrackTable({ tracks, withPopularity, emptyMessage = 'Sin temas.'
               {withPopularity && (
                 <td role="cell" className="max-sm:col-start-2 max-sm:row-start-4 max-sm:text-xs max-sm:text-neutral-400 sm:px-3 sm:py-1.5">
                   <span aria-hidden="true" className="sm:hidden">Popularidad: </span>{t.popularity ?? '—'}
+                </td>
+              )}
+              {onRemoveTrack && (
+                <td role="cell" className="text-right max-sm:col-start-3 max-sm:row-span-2 max-sm:row-start-3 max-sm:self-end sm:px-3 sm:py-1.5">
+                  <button type="button" className="btn" aria-label={`Quitar de la lista: ${t.title}`} onClick={() => onRemoveTrack(t)}>
+                    Quitar
+                  </button>
                 </td>
               )}
             </tr>
