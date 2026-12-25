@@ -39,18 +39,21 @@ async function syncOne(
   hooks: SyncHooks,
   force: boolean,
 ) {
-  if (!playlists.has(list.sourceId)) {
+  // A limited playlist list is incomplete: not being in it doesn't mean a playlist is gone.
+  const partial = Boolean(provider.playlistLimit?.());
+  const fresh = force || partial;
+  if (!partial && !playlists.has(list.sourceId)) {
     throw new Error('La lista origen ya no está disponible. Edita la regla y elige otra.');
   }
   if (list.rules.length === 0 || !list.rules.every(isRuleComplete)) {
     throw new Error('Hay reglas incompletas.');
   }
   const target = list.targetId ? playlists.get(list.targetId) : undefined;
-  if (list.targetId && !target) {
+  if (!partial && list.targetId && !target) {
     throw new Error('La playlist destino no está en tu biblioteca. Si la borraste, usa “Volver a crear”.');
   }
 
-  const source = await provider.getTracks(list.sourceId, force);
+  const source = await provider.getTracks(list.sourceId, fresh);
   // A failed lookup must stop here: matching without the data would empty the playlist.
   const desired = evaluate(provider.enrich ? await provider.enrich(source, list.rules, list.sort) : source, list);
   let { targetId } = list;
@@ -68,7 +71,7 @@ async function syncOne(
       await provider.renamePlaylist(targetId, list.name);
       playlists.set(targetId, { ...target, name: list.name });
     }
-    current = (await provider.getTracks(targetId, force)).map((t) => t.uri);
+    current = (await provider.getTracks(targetId, fresh)).map((t) => t.uri);
     others = provider.otherItems?.(targetId) ?? 0;
   }
 
@@ -77,7 +80,8 @@ async function syncOne(
   if (others) plan.strategy = 'replace';
   if (plan.strategy !== 'none') await provider.writePlaylist(targetId, plan, desired);
 
-  playlists.set(targetId, { ...playlists.get(targetId)!, total: desired.length });
+  const written = playlists.get(targetId);
+  if (written) playlists.set(targetId, { ...written, total: desired.length });
   hooks.patch(list.id, { lastSync: new Date().toISOString(), trackCount: desired.length, error: undefined });
   if (created) {
     hooks.log({ playlistName: list.name, kind: 'created', message: `Playlist creada con ${desired.length} temas` });

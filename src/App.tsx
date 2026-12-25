@@ -65,6 +65,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
   const [sessionError, setSessionError] = useState<SpotifyError | null>(null);
   const [rateLimitUntil, setRateLimitUntil] = useState(0);
   const [countdown, setCountdown] = useState(0);
+  const [partialLibrary, setPartialLibrary] = useState(false);
   const recovery = useRef({ expired: false, until: 0 });
   const [connecting, setConnecting] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -181,7 +182,10 @@ export default function App({ loginError }: { loginError: Error | null }) {
         if (recovery.current.until > Date.now()) return false;
         if (state.retryAfterSec) throw rateLimited(state.retryAfterSec);
         const library = await spotify.listPlaylists();
-        if (active()) setPlaylists(library);
+        if (active()) {
+          setPlaylists(library);
+          setPartialLibrary(Boolean(spotify.playlistLimit?.()));
+        }
         const failure = state.lastError ?? state.smartPlaylists.find((list) => list.id === savingId)?.error;
         if (active()) setError(failure ?? '');
         return active() && !recovery.current.expired && !recovery.current.until && !failure;
@@ -267,6 +271,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
 
   useEffect(() => {
     setPlaylists([]);
+    setPartialLibrary(false);
     setShown(null);
     void latestSync.current();
   }, [mode, session]);
@@ -341,17 +346,17 @@ export default function App({ loginError }: { loginError: Error | null }) {
   const syncPaused = Boolean(sessionError || rateLimitUntil);
   const shownId = selected ? selected.targetId : source?.id;
   const selectedCover = selected && readCover(selected.id);
-  const limit = rateLimitUntil ? cooldownStore.get() : undefined;
+  const limit = rateLimitUntil ? cooldownStore.current() : undefined;
 
   useEffect(() => {
-    if (!shownId || syncing || syncPaused || !playlists.some((p) => p.id === shownId)) return;
+    if (!shownId || syncing || syncPaused || (!partialLibrary && !playlists.some((p) => p.id === shownId))) return;
     let cancelled = false;
     provider.getTracks(shownId).then(
       (tracks) => !cancelled && setShown({ id: shownId, tracks }),
       (e) => !cancelled && handleError(e),
     );
     return () => void (cancelled = true);
-  }, [shownId, provider, revision, syncing, syncPaused, playlists, handleError]);
+  }, [shownId, provider, revision, syncing, syncPaused, playlists, partialLibrary, handleError]);
 
   const [coverSaves, setCoverSaves] = useState(0);
   const [coverError, setCoverError] = useState('');
@@ -616,6 +621,12 @@ export default function App({ loginError }: { loginError: Error | null }) {
               {!limit.told && ' · Spotify no dejó saber cuánto hay que esperar'}
             </span>
           )}
+        </div>
+      )}
+      {mode === 'spotify' && partialLibrary && !syncPaused && (
+        <div role="status" className="border-b border-amber-900 bg-amber-950 px-4 py-2 text-sm text-amber-200">
+          Spotify no está dejando leer tu lista de playlists (/me/playlists). Puede que falten algunas; Canciones que te
+          gustan sigue disponible y se reintenta solo.
         </div>
       )}
       {error && !syncPaused && (

@@ -46,3 +46,7 @@ export function retryAfterSeconds(header: string | null) {
   const date = /[a-z]{3}/i.test(value) ? Date.parse(value) : NaN;
   return Number.isFinite(date) ? Math.max(0, Math.ceil((date - Date.now()) / 1000)) : 30;
 }
+
+/** What a rate limit applies to: the same request on any playlist, at any page. */
+export const endpoint = (path: string) =>
+  path.replace(/^https:\/\/[^/]+/, '').replace(/^\/v1/, '').split('?')[0].replace(/^\/playlists\/[^/]+/, '/playlists/*');

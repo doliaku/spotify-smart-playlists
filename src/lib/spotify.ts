@@ -1,5 +1,5 @@
 import { clearTokens } from './auth';
-import { expiredSession, rateLimited, retryAfterSeconds, SpotifyError, spotifyNetworkError } from './errors';
+import { endpoint, expiredSession, rateLimited, retryAfterSeconds, SpotifyError, spotifyNetworkError } from './errors';
 import { browserGenreStore, createGenreLookup } from './genres';
 import { attachPlayCounts, recordPlays, type PlayHistory } from './plays';
 import { ruleNeeds } from './rules';
@@ -57,9 +57,11 @@ export function createSpotifyProvider(
   lookupGenres = createGenreLookup(fetcher, undefined, browserGenreStore()),
   playCounts?: { get(): PlayHistory; save(history: PlayHistory): void },
   /** `stored` keeps tracks between visits; `listTtlMs` reuses a just-read playlist list. */
-  { stored, listTtlMs = 0 }: {
+  { stored, listTtlMs = 0, remembered }: {
     stored?: { get(id: string): CachedTracks | undefined; set(id: string, entry: CachedTracks): void };
     listTtlMs?: number;
+    /** With it, a limit on the playlist list leaves Liked Songs and the last known playlists. */
+    remembered?: { get(): PlaylistInfo[]; set(playlists: PlaylistInfo[]): void };
   } = {},
 ): MusicProvider & { getUser(): Promise<{ id: string; name: string }>; recordRecentlyPlayed(force?: boolean): Promise<void> } {
   // Keeps idle polling cheap: tracks are only downloaded again when the version key changes.
@@ -69,22 +71,30 @@ export function createSpotifyProvider(
   let listed: { at: number; playlists: PlaylistInfo[] } | undefined;
   const snapshots = new Map<string, string>();
   const others = new Map<string, number>();
-  let blockedUntil = 0;
+  const blockedUntil = new Map<string, number>();
+  let playlistLimit: SpotifyError | undefined;
+  // Written here since they were last read, so what was kept is out of date.
+  const written = new Set<string>();
   const tops = new Map<TopRange, { at: number; uris: Set<string> }>();
   let recentForbidden: SpotifyError | undefined;
   let recentAt = -Infinity;
   let recording: Promise<void> | undefined;
 
-  function checkCooldown() {
-    if (Date.now() < blockedUntil) {
-      throw rateLimited(Math.ceil((blockedUntil - Date.now()) / 1000), true);
-    }
+  function checkCooldown(path: string) {
+    const left = (blockedUntil.get(endpoint(path)) ?? 0) - Date.now();
+    if (left > 0) throw rateLimited(Math.ceil(left / 1000), true);
+  }
+
+  function block(path: string, seconds: number) {
+    const until = Math.max(blockedUntil.get(endpoint(path)) ?? 0, Date.now() + seconds * 1000);
+    blockedUntil.set(endpoint(path), until);
+    return Math.ceil((until - Date.now()) / 1000);
   }
 
   async function call(path: string, init: { method?: string; body?: unknown } = {}): Promise<any> {
-    checkCooldown();
+    checkCooldown(path);
     const send = async (token: string) => {
-      checkCooldown();
+      checkCooldown(path);
       try {
         return await fetcher(path.startsWith('http') ? path : `${API}${path}`, {
           method: init.method ?? 'GET',
@@ -116,9 +126,7 @@ export function createSpotifyProvider(
       }
     }
     if (response.status === 429) {
-      const seconds = retryAfterSeconds(response.headers.get('Retry-After'));
-      blockedUntil = Math.max(blockedUntil, Date.now() + seconds * 1000);
-      throw rateLimited(Math.ceil((blockedUntil - Date.now()) / 1000));
+      throw rateLimited(block(path, retryAfterSeconds(response.headers.get('Retry-After'))));
     }
     const text = await response.text();
     let data: any = null;
@@ -209,8 +217,9 @@ export function createSpotifyProvider(
   }
 
   async function uploadCover(id: string, jpeg: string) {
-    checkCooldown();
-    const response = await fetcher(`${API}/playlists/${id}/images`, {
+    const path = `/playlists/${id}/images`;
+    checkCooldown(path);
+    const response = await fetcher(`${API}${path}`, {
       method: 'PUT',
       headers: { Authorization: `Bearer ${await getToken(false)}`, 'Content-Type': 'image/jpeg' },
       body: jpeg,
@@ -227,7 +236,7 @@ export function createSpotifyProvider(
     }
     if (response.status === 429) {
       const seconds = retryAfterSeconds(response.headers.get('Retry-After'));
-      blockedUntil = Math.max(blockedUntil, Date.now() + seconds * 1000);
+      block(path, seconds);
       throw rateLimited(seconds);
     }
     throw new SpotifyError('api_error', `Spotify respondió ${response.status} al subir la portada.`, undefined, response.status);
@@ -261,6 +270,7 @@ export function createSpotifyProvider(
   }
 
   return {
+    playlistLimit: () => playlistLimit,
     withGenres,
     artistImage,
     uploadCover,
@@ -299,14 +309,24 @@ export function createSpotifyProvider(
     listPlaylists() {
       return once('playlists', async () => {
         if (listed && Date.now() - listed.at < listTtlMs) return [...listed.playlists];
-        const [liked, playlists] = [await call('/me/tracks?limit=1'), await allPages('/me/playlists?limit=50')];
+        const liked = await call('/me/tracks?limit=1');
         const result: PlaylistInfo[] = [{ id: LIKED_ID, name: 'Canciones que te gustan', total: liked.total }];
+        let playlists: any[];
+        try {
+          playlists = await allPages('/me/playlists?limit=50');
+        } catch (error) {
+          if (!remembered || !(error instanceof SpotifyError) || error.code !== 'rate_limited') throw error;
+          playlistLimit = error;
+          return [...result, ...remembered.get().filter((p) => p.id !== LIKED_ID)];
+        }
+        playlistLimit = undefined;
         for (const p of playlists) {
           // Items of Spotify's own playlists are not readable.
           if (!p || p.owner?.id === 'spotify') continue;
           snapshots.set(p.id, p.snapshot_id);
           result.push({ id: p.id, name: p.name, total: (p.items ?? p.tracks)?.total ?? 0, snapshotId: p.snapshot_id });
         }
+        remembered?.set(result);
         listed = { at: Date.now(), playlists: result };
         return [...result];
       });
@@ -324,18 +344,20 @@ export function createSpotifyProvider(
           version = `${first.total}:${first.items.map((i: any) => i?.track?.uri).join()}`;
         } else {
           path = `/playlists/${id}/items?limit=50`;
-          version = snapshots.get(id);
+          // Without the playlist list there's no telling whether it changed: keep what was read.
+          version = playlistLimit ? '' : snapshots.get(id);
         }
-        const cached = cache.get(id) ?? stored?.get(id);
-        if (!force && version && cached?.version === version) {
+        const cached = written.has(id) ? undefined : cache.get(id) ?? stored?.get(id);
+        if (!force && cached && version !== undefined && (version === '' || cached.version === version)) {
           cache.set(id, cached);
           others.set(id, cached.others);
           return cached.tracks;
         }
         const items = await allPages(path, first);
         const tracks = parse(items);
+        written.delete(id);
         others.set(id, items.length - tracks.length);
-        if (version) {
+        if (version !== undefined) {
           const entry = { version, tracks, others: items.length - tracks.length };
           cache.set(id, entry);
           stored?.set(id, entry);
@@ -363,6 +385,7 @@ export function createSpotifyProvider(
     async writePlaylist(id, plan, desired) {
       const path = `/playlists/${id}/items`;
       cache.delete(id);
+      written.add(id);
       snapshots.delete(id);
       listed = undefined;
       if (plan.strategy === 'incremental') {
