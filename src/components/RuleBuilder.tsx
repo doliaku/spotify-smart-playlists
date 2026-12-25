@@ -8,6 +8,7 @@ interface Props {
   initial?: SmartPlaylist;
   sources: PlaylistInfo[];
   provider: MusicProvider;
+  revision: number;
   withPopularity: boolean;
   onSave(list: SmartPlaylist): void;
   onCancel(): void;
@@ -18,7 +19,7 @@ const newRule = (): Rule => ({ id: crypto.randomUUID(), field: 'artist', op: 'co
 const placeholder = (field: Rule['field']) =>
   field === 'year' ? '1985' : field === 'duration' ? '3:30' : field === 'popularity' ? '0-100' : 'Soda Stereo';
 
-export function RuleBuilder({ initial, sources, provider, withPopularity, onSave, onCancel }: Props) {
+export function RuleBuilder({ initial, sources, provider, revision, withPopularity, onSave, onCancel }: Props) {
   const [list, setList] = useState<SmartPlaylist>(
     () =>
       initial ?? {
@@ -44,7 +45,7 @@ export function RuleBuilder({ initial, sources, provider, withPopularity, onSave
       (e: Error) => !cancelled && setLoaded({ id, tracks: [], error: e.message }),
     );
     return () => void (cancelled = true);
-  }, [list.sourceId, provider]);
+  }, [list.sourceId, provider, revision]);
 
   const source = loaded?.id === list.sourceId ? loaded : null;
   const complete = list.rules.length > 0 && list.rules.every(isRuleComplete);

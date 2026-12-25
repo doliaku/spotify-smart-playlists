@@ -1,6 +1,5 @@
 import { useState } from 'react';
-import type { DemoLibrary } from '../lib/demo';
-import { evaluate } from '../lib/rules';
+import { previewDemoTrack, type DemoLibrary } from '../lib/demo';
 import type { SmartPlaylist, Track } from '../lib/types';
 import { Modal } from './Modal';
 
@@ -42,9 +41,7 @@ export function AddTrackModal({ library, smart, initialPlaylistId, onAdd, onClos
     };
   };
   const track = selected === CUSTOM ? custom() : library.catalog.find((t) => t.id === selected)!;
-  const matching = track
-    ? smart.filter((s) => s.sourceId === playlistId && evaluate([track], { ...s, limit: null }).length > 0)
-    : [];
+  const matching = track ? previewDemoTrack(library, playlistId, track, smart) : [];
   const fields = [
     ['title', 'Título'],
     ['artist', 'Artista / Banda'],
@@ -95,7 +92,7 @@ export function AddTrackModal({ library, smart, initialPlaylistId, onAdd, onClos
             ? 'Completa título, artista, año y duración.'
             : matching.length
               ? `Entrará en: ${matching.map((s) => s.name).join(', ')}`
-              : 'No cumple las reglas de ninguna playlist inteligente de esta lista.'}
+              : 'No entrará en ninguna playlist inteligente de esta lista.'}
         </p>
         <button className="btn-primary" disabled={!track}>
           Agregar
