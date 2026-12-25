@@ -127,6 +127,12 @@ describe('new conditions', () => {
     expect(isRuleComplete(rule('year', 'between', '1980', '89'))).toBe(false);
   });
 
+  it('keeps accepting whole years written with decimals', () => {
+    for (const year of ['1984.0', '1984,00']) expect(matchesRule(track('a'), rule('year', 'equals', year))).toBe(true);
+    expect(isRuleComplete(rule('year', 'between', '1980.0', '1989.0'))).toBe(true);
+    expect(isRuleComplete(rule('year', 'equals', '80.0'))).toBe(false);
+  });
+
   it('filters by date added, relative and absolute', () => {
     const tracks = [
       added('today', new Date(2026, 2, 31, 9)),
