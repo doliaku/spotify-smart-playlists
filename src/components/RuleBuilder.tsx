@@ -37,7 +37,7 @@ export function RuleBuilder({ initial, sources, provider, revision, withPopulari
   const [limitText, setLimitText] = useState(() => String(list.limit ?? ''));
   const changeLimit = (raw: string, limitUnit: LimitUnit = 'tracks') => {
     const limit = parseLimit(raw, limitUnit);
-    setLimitText(limitUnit === 'tracks' ? String(limit ?? '') : raw);
+    setLimitText(limitUnit === 'tracks' && limit ? String(limit) : raw);
     change({ limit, limitUnit });
   };
   // Reloads the preview when the source list changes while the editor is open.
@@ -63,7 +63,8 @@ export function RuleBuilder({ initial, sources, provider, revision, withPopulari
   );
   const artists = useMemo(() => [...new Set(source?.tracks.flatMap((t) => t.artists))].sort(), [source]);
   const hasSource = sources.some((s) => s.id === list.sourceId);
-  const valid = complete && list.name.trim() !== '' && hasSource;
+  const badLimit = limitText !== '' && parseLimit(limitText, list.limitUnit) === null;
+  const valid = complete && list.name.trim() !== '' && hasSource && !badLimit;
 
   return (
     <form
@@ -122,6 +123,7 @@ export function RuleBuilder({ initial, sources, provider, revision, withPopulari
             min={(list.limitUnit ?? 'tracks') === 'tracks' ? 1 : 0}
             step={(list.limitUnit ?? 'tracks') === 'tracks' ? 1 : 'any'}
             aria-label="Límite"
+            aria-invalid={badLimit}
             placeholder="sin límite"
             value={limitText}
             onChange={(e) => changeLimit(e.target.value, list.limitUnit)}
@@ -150,6 +152,8 @@ export function RuleBuilder({ initial, sources, provider, revision, withPopulari
           <span className="text-sm text-neutral-400">
             {!hasSource
               ? 'Elige una lista origen para guardarla.'
+              : badLimit
+                ? `El límite debe ser ${(list.limitUnit ?? 'tracks') === 'tracks' ? 'un número entero de 1 o más' : 'mayor que 0'}, o quedar vacío para no limitar.`
               : !hasRuleValue && !list.name.trim()
                 ? 'Para guardar la playlist, escribe un nombre y completa todas las reglas.'
                 : complete
