@@ -9,7 +9,8 @@ const list = {
 
 function setup(definitions: unknown) {
   return {
-    read: vi.fn().mockResolvedValue(JSON.stringify(definitions)),
+    read: vi.fn((file: string) => Promise.resolve(file === 'play-counts.json' ? '{"counts":{},"seen":[]}' : JSON.stringify(definitions))),
+    write: vi.fn().mockResolvedValue(undefined),
     fetcher: vi.fn<typeof fetch>(),
     log: vi.fn(),
   };
@@ -29,6 +30,8 @@ describe('scheduled sync', () => {
     const track = { type: 'track', id: 't', uri: 'spotify:track:t', name: 'Song live', duration_ms: 1000 };
     options.fetcher
       .mockResolvedValueOnce(Response.json({ access_token: 'ci-access', expires_in: 3600 }))
+      .mockResolvedValueOnce(Response.json({ id: 'ci-account' }))
+      .mockResolvedValueOnce(Response.json({ items: [] }))
       .mockResolvedValueOnce(Response.json({ total: 1 }))
       .mockResolvedValueOnce(Response.json({ items: [{ id: 'target', name: 'Smart' }] }))
       .mockResolvedValueOnce(Response.json({ total: 1, items: [{ track }] }))
@@ -46,6 +49,7 @@ describe('scheduled sync', () => {
       body: JSON.stringify({ uris: ['spotify:track:t'] }),
     }));
     expect(options.log).toHaveBeenCalledWith('Synced 1/1 smart playlists (1 track lists updated; 0 failed).');
+    expect(options.write).not.toHaveBeenCalled();
   });
 
   it('fails before contacting Spotify when credentials are missing or there is no target', async () => {
@@ -68,9 +72,66 @@ describe('scheduled sync', () => {
     const options = setup([list]);
     options.fetcher
       .mockResolvedValueOnce(Response.json({ access_token: 'ci-access', expires_in: 3600 }))
+      .mockResolvedValueOnce(Response.json({ id: 'ci-account' }))
+      .mockResolvedValueOnce(Response.json({ items: [] }))
       .mockResolvedValueOnce(Response.json({ total: 1 }))
       .mockResolvedValueOnce(Response.json({ items: [] }));
     await expect(runSync({ ...options, env })).rejects.toThrow('Check that the sources and targets are available');
     expect(options.log).toHaveBeenCalledWith('Synced 0/1 smart playlists (0 track lists updated; 1 failed).');
+  });
+
+  it('collects plays without rules, writes a missing history file and does not rewrite a duplicate page', async () => {
+    const options = setup([]);
+    const uri = 'spotify:track:t';
+    const played_at = '2026-01-01T00:00:00.000Z';
+    const filename = 'custom-play-counts.json';
+    let saved: string | undefined;
+    options.read.mockImplementation(async (file) => {
+      if (file !== filename) return '[]';
+      if (saved === undefined) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      return saved;
+    });
+    options.write.mockImplementation(async (_file, data) => { saved = data; });
+    options.fetcher.mockImplementation(async (url) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/api/token') return Response.json({ access_token: 'ci-access', expires_in: 3600 });
+      if (path === '/v1/me') return Response.json({ id: 'ci-account' });
+      return Response.json({ items: [{ played_at, track: { id: 't', type: 'track', uri } }] });
+    });
+    const args = { ...options, env: { ...env, PLAY_COUNTS_FILE: filename } };
+    await runSync(args);
+    expect(options.write).toHaveBeenCalledExactlyOnceWith(filename,
+      `${JSON.stringify({ counts: { [uri]: 1 }, seen: [`${played_at}|${uri}`], userId: 'ci-account' })}\n`, 'utf8');
+    await runSync(args);
+    expect(options.write).toHaveBeenCalledTimes(1);
+  });
+
+  it('warns on a missing history scope without overwriting stored counts', async () => {
+    const options = setup([]);
+    options.fetcher
+      .mockResolvedValueOnce(Response.json({ access_token: 'ci-access', expires_in: 3600 }))
+      .mockResolvedValueOnce(Response.json({ id: 'ci-account' }))
+      .mockResolvedValueOnce(Response.json({ error: { message: 'Insufficient client scope' } }, { status: 403 }));
+    await runSync({ ...options, env });
+    expect(options.log).toHaveBeenCalledWith(expect.stringContaining('user-read-recently-played'));
+    expect(options.write).not.toHaveBeenCalled();
+  });
+
+  it('resets both counts and seen plays when scheduled credentials switch accounts', async () => {
+    const options = setup([]);
+    const uri = 'spotify:track:t';
+    const played_at = '2026-01-01T00:00:00.000Z';
+    const key = `${played_at}|${uri}`;
+    options.read.mockImplementation(async (file) => file === 'play-counts.json'
+      ? JSON.stringify({ counts: { [uri]: 7, 'spotify:track:old': 2 }, seen: [key], userId: 'previous-account' })
+      : '[]');
+    options.fetcher
+      .mockResolvedValueOnce(Response.json({ access_token: 'ci-access', expires_in: 3600 }))
+      .mockResolvedValueOnce(Response.json({ id: 'new-account' }))
+      .mockResolvedValueOnce(Response.json({ items: [{ played_at, track: { id: 't', type: 'track', uri } }] }));
+    await runSync({ ...options, env });
+    expect(options.fetcher).toHaveBeenNthCalledWith(2, 'https://api.spotify.com/v1/me', expect.anything());
+    expect(options.write).toHaveBeenCalledExactlyOnceWith('play-counts.json',
+      `${JSON.stringify({ counts: { [uri]: 1 }, seen: [key], userId: 'new-account' })}\n`, 'utf8');
   });
 });

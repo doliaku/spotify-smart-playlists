@@ -52,7 +52,7 @@ async function syncOne(
 
   const source = await provider.getTracks(list.sourceId, force);
   // A failed lookup must stop here: matching without the data would empty the playlist.
-  const desired = evaluate(provider.enrich ? await provider.enrich(source, list.rules) : source, list);
+  const desired = evaluate(provider.enrich ? await provider.enrich(source, list.rules, list.sort) : source, list);
   let { targetId } = list;
   let current: string[] = [];
   let others = 0;

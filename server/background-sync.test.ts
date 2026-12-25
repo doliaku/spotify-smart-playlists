@@ -27,6 +27,8 @@ function spotifyMock() {
     refreshError: '',
     rateLimit: false,
     noTopScope: false,
+    noRecentScope: false,
+    recent: [] as { track: { type: string; id: string; uri: string }; played_at: string }[],
     setSource(tracks: string[]) {
       source = tracks;
       sourceVersion++;
@@ -63,6 +65,10 @@ function spotifyMock() {
       if (url.pathname === '/v1/me/top/tracks') {
         if (mock.noTopScope) return json({ error: { message: 'Insufficient client scope' } }, 403);
         return json({ items: [{ id: 'kept', uri: 'spotify:track:kept', type: 'track' }] });
+      }
+      if (url.pathname === '/v1/me/player/recently-played') {
+        if (mock.noRecentScope) return json({ error: { message: 'Insufficient client scope' } }, 403);
+        return json({ items: mock.recent });
       }
       if (url.pathname === '/v1/me/tracks') return json({ total: 0, items: [], next: null });
       if (url.pathname === '/v1/me/playlists' && method === 'GET') {
@@ -166,6 +172,56 @@ describe('server-only Spotify sync', () => {
     vi.unstubAllEnvs();
     await close?.();
     rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it('persists background plays even without rules, and resumes without double-counting after restart', async () => {
+    const track = { type: 'track', id: 'kept', uri: 'spotify:track:kept' };
+    const first = { track, played_at: '2026-01-01T00:00:00.000Z' };
+    spotify.recent = [first];
+    await listen();
+    await connect();
+    await vi.waitFor(() => expect(saved().playHistory?.counts).toEqual({ [track.uri]: 1 }));
+    await close?.();
+    spotify.recent.push({ track, played_at: '2026-01-01T00:04:00.000Z' });
+    await listen(false);
+    const result = await (await api('sync', 'POST', { force: true })).json();
+    expect(result).toMatchObject({ playCounts: { [track.uri]: 2 }, smartPlaylists: [] });
+    expect(result).not.toHaveProperty('playHistory');
+    expect(saved().playHistory.counts).toEqual({ [track.uri]: 2 });
+  });
+
+  it('does not change a play-count playlist when Spotify denies the scope', async () => {
+    await listen(false);
+    await connect();
+    const kept = { type: 'track', id: 'kept', uri: 'spotify:track:kept' };
+    spotify.recent = [{ track: kept, played_at: '2026-01-01T00:00:00.000Z' }];
+    spotify.setSource(['old', 'kept']);
+    const rules = [{ id: 'plays', field: 'playCount', op: 'after', value: '0' }];
+    expect((await api('smart-playlists', 'PUT', { smartPlaylists: [{ ...list, rules }] })).status).toBe(200);
+    await api('sync', 'POST', { force: true });
+    expect(targetTracks()).toEqual([kept.uri]);
+    spotify.noRecentScope = true;
+    const result = await (await api('sync', 'POST', { force: true })).json();
+    expect(result).toMatchObject({
+      playCounts: { [kept.uri]: 1 },
+      playCountsError: expect.stringContaining('user-read-recently-played'),
+      smartPlaylists: [{ error: expect.stringContaining('vuelve a conectar') }],
+    });
+    expect(targetTracks()).toEqual([kept.uri]);
+  });
+
+  it('saves and syncs unrelated playlists while the recent plays scope is missing', async () => {
+    await listen(false);
+    await connect();
+    spotify.noRecentScope = true;
+    expect((await api('smart-playlists', 'PUT', { smartPlaylists: [list] })).status).toBe(200);
+    const result = await (await api('sync', 'POST', { force: true })).json();
+    expect(result).toMatchObject({
+      lastError: null,
+      playCountsError: expect.stringContaining('user-read-recently-played'),
+      smartPlaylists: [{ targetId: 'target-1' }],
+    });
+    expect(result.smartPlaylists[0].error).toBeUndefined();
   });
 
   it('creates and updates a target on scheduled ticks with no browser, then resumes after restart', async () => {

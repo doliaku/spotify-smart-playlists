@@ -3,6 +3,7 @@ import { createSpotifyProvider, SpotifyError } from '../src/lib/spotify';
 import { expiredSession, rateLimited, rejectedClient, retryAfterSeconds, spotifyNetworkError } from '../src/lib/errors';
 import { syncAll } from '../src/lib/sync';
 import { createGenreLookup } from '../src/lib/genres';
+import { emptyPlayHistory, normalizePlayHistory } from '../src/lib/plays';
 import { LIKED_ID } from '../src/lib/types';
 
 export class ApiError extends Error {
@@ -21,9 +22,11 @@ const managed = ['targetId', 'lastSync', 'trackCount', 'error'];
 
 export function createSyncService({ store, fetcher = fetch, intervalMs, startScheduler, genreGapMs }) {
   const { accounts, save } = store;
+  for (const account of accounts.values()) account.playHistory = normalizePlayHistory(account.playHistory);
   const locks = new Map();
   const refreshing = new Map();
   const providers = new Map();
+  const playCountsErrors = new Map();
   const running = new Map();
   const cooldowns = new Map();
   const spotifyFetch = (url, init) => fetcher(url, { ...init, signal: AbortSignal.timeout(20_000) });
@@ -135,6 +138,19 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
           if (tokens?.accessToken === rejectedToken) invalidate(account, tokens, expiredSession(401));
         },
         lookupGenres,
+        {
+          get: () => account.playHistory,
+          save: (history) => {
+            const previous = account.playHistory;
+            account.playHistory = history;
+            try {
+              save();
+            } catch (error) {
+              account.playHistory = previous;
+              throw error;
+            }
+          },
+        },
       );
       const { getTracks } = provider;
       provider.getTracks = (playlistId, force) => getTracks(playlistId, force || playlistId === LIKED_ID);
@@ -152,6 +168,8 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
       log: account.log,
       lastRun: account.lastRun ?? null,
       lastError: account.lastError ?? null,
+      playCounts: account.playHistory.counts,
+      playCountsError: playCountsErrors.get(account.user.id),
       lastErrorCode: account.lastErrorCode,
       retryAfterSec: remaining(account.user.id),
       syncing: running.has(account.user.id),
@@ -164,17 +182,28 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
     const current = running.get(id);
     if (current && (!force || current.force)) return current.promise;
     const promise = exclusive(id, async () => {
-      if (!account.tokens || !account.smartPlaylists.length || remaining(id)) return;
+      if (!account.tokens || remaining(id)) return;
       try {
-        await syncAll(providerFor(account), account.smartPlaylists, {
-          patch(listId, patch) {
-            Object.assign(account.smartPlaylists.find((list) => list.id === listId), patch);
-            save();
-          },
-          log: (entry) => log(account, entry),
-        }, force);
+        const provider = providerFor(account);
+        try {
+          await provider.recordRecentlyPlayed(force);
+          playCountsErrors.delete(id);
+        } catch (error) {
+          if (!(error instanceof SpotifyError) || error.status !== 403) throw error;
+          playCountsErrors.set(id, error.message);
+        }
+        if (account.smartPlaylists.length) {
+          await syncAll(provider, account.smartPlaylists, {
+            patch(listId, patch) {
+              Object.assign(account.smartPlaylists.find((list) => list.id === listId), patch);
+              save();
+            },
+            log: (entry) => log(account, entry),
+          }, force);
+        }
         if (account.tokens) {
-          account.lastRun = new Date().toISOString();
+          if (!account.smartPlaylists.length && !account.lastError) return;
+          if (account.smartPlaylists.length) account.lastRun = new Date().toISOString();
           delete account.lastError;
           save();
         }
@@ -202,7 +231,7 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
   let stopped = false;
   const timer = startScheduler ? setInterval(() => {
     for (const account of accounts.values()) {
-      if (account.tokens && account.smartPlaylists.length && !locks.has(account.user.id)) startRun(account);
+      if (account.tokens && !locks.has(account.user.id)) startRun(account);
     }
   }, intervalMs) : null;
   timer?.unref();
@@ -246,13 +275,14 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
       const sessionKey = randomBytes(32).toString('base64url');
       const account = await exclusive(user.id, async () => {
         await refreshing.get(user.id)?.catch(() => {});
-        const current = accounts.get(user.id) ?? { smartPlaylists: [], log: [] };
+        const current = accounts.get(user.id) ?? { smartPlaylists: [], log: [], playHistory: emptyPlayHistory() };
         const clientId = current.clientId ?? current.tokens?.clientId;
         if (clientId && clientId !== tokens.clientId) throw wrongClient();
         Object.assign(current, { user, clientId: tokens.clientId, tokens: verified, sessionHash: hash(sessionKey) });
         delete current.lastError;
         delete current.lastErrorCode;
         cooldowns.delete(user.id);
+        playCountsErrors.delete(user.id);
         accounts.set(user.id, current);
         providers.delete(user.id);
         save();
@@ -277,6 +307,7 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
           throw error;
         }
         providers.delete(account.user.id);
+        playCountsErrors.delete(account.user.id);
       });
     },
     async update(account, smartPlaylists, migrate, authorization) {

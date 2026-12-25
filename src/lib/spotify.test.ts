@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { emptyPlayHistory } from './plays';
 import { createSpotifyProvider, SpotifyError, toTrack } from './spotify';
 import { syncAll } from './sync';
 import { LIKED_ID, type SmartPlaylist } from './types';
@@ -28,6 +29,58 @@ function fake(routes: (url: string, method: string) => unknown) {
   }) as typeof fetch;
   return { calls, provider: createSpotifyProvider(async () => 'token', fetcher) };
 }
+
+describe('recently played', () => {
+  const path = 'https://api.spotify.com/v1/me/player/recently-played?limit=50';
+  const event = { played_at: '2026-01-01T00:00:00.000Z', track: raw('played') };
+  const tracks = [toTrack(event.track)!, toTrack(raw('unplayed'))!];
+
+  function setup() {
+    const fetcher = vi.fn<typeof fetch>();
+    let history = emptyPlayHistory();
+    const save = vi.fn((next: typeof history) => { history = next; });
+    const provider = createSpotifyProvider(async () => 'token', fetcher, undefined, undefined, {
+      get: () => history, save,
+    });
+    return { provider, fetcher, save };
+  }
+
+  it('coalesces concurrent lookups and uses persisted counts in filters and sorts', async () => {
+    const { provider, fetcher, save } = setup();
+    fetcher.mockImplementation(async () => Response.json({ items: [event] }));
+    const [, counted] = await Promise.all([
+      provider.recordRecentlyPlayed(),
+      provider.enrich!(tracks, [], 'playCountDesc'),
+    ]);
+    expect(counted.map((track) => track.playCount)).toEqual([1, 0]);
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(path, expect.anything());
+    await provider.recordRecentlyPlayed(true);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses zeroes and does not save when history is empty', async () => {
+    const { provider, fetcher, save } = setup();
+    expect(await provider.withPlayCounts!([])).toEqual([]);
+    expect(fetcher).not.toHaveBeenCalled();
+    fetcher.mockResolvedValueOnce(Response.json({ items: [] }));
+    expect((await provider.withPlayCounts!(tracks)).map((track) => track.playCount)).toEqual([0, 0]);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('preserves table counts on a missing scope but does not evaluate a play-count rule', async () => {
+    const { provider, fetcher, save } = setup();
+    fetcher.mockResolvedValueOnce(Response.json({ items: [event] }));
+    await provider.recordRecentlyPlayed();
+    fetcher.mockResolvedValueOnce(Response.json({ error: { message: 'Insufficient client scope' } }, { status: 403 }));
+    await expect(provider.recordRecentlyPlayed(true)).rejects.toThrow('user-read-recently-played');
+    expect((await provider.withPlayCounts!(tracks)).map((track) => track.playCount)).toEqual([1, 0]);
+    await expect(provider.enrich!(tracks, [{ id: 'r', field: 'playCount', op: 'after', value: '0' }]))
+      .rejects.toMatchObject({ status: 403, message: expect.stringContaining('vuelve a conectar Spotify') });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('toTrack', () => {
   it('normalizes a track and skips what cannot be copied', () => {

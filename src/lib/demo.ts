@@ -99,8 +99,10 @@ export function demoTracks(library: DemoLibrary, playlistId: string): Track[] {
   // Derived on read, so libraries already saved in the browser get them too.
   return playlist.trackIds.map((id) => {
     const track = byId.get(id)!;
+    const catalogIndex = Number(id.slice('demo-'.length));
     return {
       ...track,
+      playCount: Number.isSafeInteger(catalogIndex) && catalogIndex > 0 ? (catalogIndex * 13) % 31 : 0,
       genres: [...new Set(track.artists.flatMap((artist) => DEMO_GENRES[artist] ?? []))],
       topRanges: (Object.keys(DEMO_TOP) as TopRange[]).filter((range) => DEMO_TOP[range].includes(id)),
       addedAt: playlist.added?.[id] ?? null,

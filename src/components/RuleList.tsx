@@ -7,12 +7,13 @@ export const newRule = (): Rule => ({ id: crypto.randomUUID(), field: 'artist', 
 const newGroup = (match: RuleGroup['match']): RuleGroup => ({ id: crypto.randomUUID(), match, rules: [newRule()] });
 
 const placeholder = (field: Rule['field']) =>
-  field === 'genre' ? 'rock' : field === 'year' ? '1985' : field === 'duration' ? '3:30' : field === 'popularity' ? '0-100' : 'Soda Stereo';
+  field === 'genre' ? 'rock' : field === 'year' ? '1985' : field === 'duration' ? '3:30' : field === 'popularity' ? '0-100' : field === 'playCount' ? '5' : 'Soda Stereo';
 
 const FORMAT_HINTS: Partial<Record<Rule['field'], string>> = {
   year: 'Escribe el año con 4 dígitos.',
   duration: 'Usa minutos o m:ss.',
   popularity: 'Escribe un número.',
+  playCount: 'Escribe un número entero mayor o igual a 0.',
   added: 'Escribe un número entero mayor que 0.',
 };
 
@@ -76,7 +77,7 @@ function RuleRow({ rule, withPopularity, removable, onChange, onRemove }: {
             className="field w-44 flex-1"
             aria-label="Valor"
             type={type}
-            inputMode={relative ? 'numeric' : undefined}
+            inputMode={relative || rule.field === 'playCount' ? 'numeric' : undefined}
             list={rule.field === 'artist' ? 'artists' : rule.field === 'genre' ? 'genres' : undefined}
             value={rule.value}
             placeholder={relative ? '30' : placeholder(rule.field)}
@@ -99,6 +100,7 @@ function RuleRow({ rule, withPopularity, removable, onChange, onRemove }: {
               className="field w-36 max-sm:flex-1"
               aria-label="Valor final"
               type={type}
+              inputMode={rule.field === 'playCount' ? 'numeric' : undefined}
               value={rule.value2 ?? ''}
               placeholder={rule.field === 'year' ? '1989' : placeholder(rule.field)}
               onChange={(e) => change({ value2: e.target.value })}

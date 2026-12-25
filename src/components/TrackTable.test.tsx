@@ -25,3 +25,18 @@ describe('TrackTable genre column', () => {
     expect(cells(render({}, { withGenres: pending } as unknown as MusicProvider))).toEqual(['…']);
   });
 });
+
+describe('TrackTable play counts', () => {
+  it('shows the column, responsive label, and zero when no plays are recorded', () => {
+    expect(render({ playCount: 4 })).toContain('>Reproducciones</th>');
+    expect(render({ playCount: 4 })).toContain('Reproducciones: </span>4</td>');
+    expect(render({})).toContain('Reproducciones: </span>0</td>');
+  });
+
+  it('uses the current account counts ahead of previously enriched tracks', () => {
+    const html = renderToStaticMarkup(
+      <TrackTable tracks={[{ ...track, playCount: 4 }]} playCounts={{ [track.uri]: 5 }} withPopularity={false} />,
+    );
+    expect(html).toContain('Reproducciones: </span>5</td>');
+  });
+});

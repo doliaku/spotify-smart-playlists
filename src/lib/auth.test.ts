@@ -64,6 +64,7 @@ describe('GitHub Pages mode', () => {
     const uri = 'https://doliaku.github.io/spotify-smart-playlists/callback';
     expect(redirectUri()).toBe(uri);
     expect(authorization.searchParams.get('redirect_uri')).toBe(uri);
+    expect(authorization.searchParams.get('scope')?.split(' ')).toContain('user-read-recently-played');
     fetcher.mockResolvedValueOnce(Response.json({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 }));
     await completeLogin(`?code=code&state=${authorization.searchParams.get('state')}`);
     expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://accounts.spotify.com/api/token', expect.anything());
@@ -105,8 +106,15 @@ describe('GitHub Pages mode', () => {
     signInHere();
     const session = getSession();
     expect(await connectSpotify(session)).toBe(session);
+    const play = {
+      played_at: '2026-01-01T00:00:00.000Z',
+      track: { type: 'track', id: 't', uri: 'spotify:track:t' },
+    };
+    const nextPlay = { ...play, played_at: '2026-01-01T00:04:00.000Z' };
     fetcher
       .mockResolvedValueOnce(Response.json({ id: 'local-account' }))
+      .mockResolvedValueOnce(Response.json({ items: [play] }))
+      .mockResolvedValueOnce(Response.json({ items: [nextPlay, play] }))
       .mockResolvedValueOnce(Response.json({ total: 0 }))
       .mockResolvedValueOnce(Response.json({ items: [], next: null }))
       .mockResolvedValueOnce(Response.json({ total: 0, items: [], next: null }))
@@ -115,19 +123,50 @@ describe('GitHub Pages mode', () => {
       id: 'list', name: 'New', sourceId: 'liked', match: 'all', limit: null, sort: 'source',
       rules: [{ id: 'rule', op: 'contains', field: 'title', value: 'live' }],
     };
-    await expect(syncSpotifyLists(session, false)).resolves.toMatchObject({ smartPlaylists: [], lastRun: null });
+    await expect(syncSpotifyLists(session, false)).resolves.toMatchObject({
+      smartPlaylists: [], lastRun: null, playCounts: { 'spotify:track:t': 1 },
+    });
     await updateSpotifyLists(session, [list]);
     await expect(syncSpotifyLists(session, true)).resolves.toMatchObject({
       smartPlaylists: [{ targetId: 'target', trackCount: 0 }], log: [{ kind: 'created' }], lastRun: expect.any(String),
+      playCounts: { 'spotify:track:t': 2 },
     });
     expect(JSON.parse(localStorage.getItem('ssp.data.spotify.local-account')!)).toMatchObject({
       smartPlaylists: [{ targetId: 'target' }],
+      playHistory: {
+        counts: { 'spotify:track:t': 2 },
+        seen: [`${nextPlay.played_at}|spotify:track:t`, `${play.played_at}|spotify:track:t`],
+      },
     });
     await expect(getSpotifyState(session)).resolves.toMatchObject({ user: { id: 'local-account' }, canImport: false });
     await expect(updateSpotifyLists(session, [{ ...list, targetId: null }])).resolves.toMatchObject({
       smartPlaylists: [{ targetId: undefined }],
     });
     expect(fetcher.mock.calls.every(([url]) => String(url).startsWith('https://api.spotify.com/'))).toBe(true);
+  });
+
+  it('saves and syncs unrelated browser playlists when Spotify denies the recent plays scope', async () => {
+    signInHere();
+    localStorage.setItem(tokenKey, JSON.stringify({ ...getTokens(), session: 'old-scope-session' }));
+    const session = getSession();
+    fetcher
+      .mockResolvedValueOnce(Response.json({ id: 'old-scope-account' }))
+      .mockResolvedValueOnce(Response.json({ error: { message: 'Insufficient client scope' } }, { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ total: 0 }))
+      .mockResolvedValueOnce(Response.json({ items: [] }))
+      .mockResolvedValueOnce(Response.json({ total: 0, items: [] }))
+      .mockResolvedValueOnce(Response.json({ id: 'target', name: 'New' }));
+    await updateSpotifyLists(session, [{
+      id: 'list', name: 'New', sourceId: 'liked', match: 'all', limit: null, sort: 'source',
+      rules: [{ id: 'rule', op: 'contains', field: 'title', value: 'live' }],
+    }]);
+    const result = await syncSpotifyLists(session, false);
+    expect(result).toMatchObject({
+      lastError: null,
+      playCountsError: expect.stringContaining('user-read-recently-played'),
+      smartPlaylists: [{ targetId: 'target' }],
+    });
+    expect(result.smartPlaylists[0].error).toBeUndefined();
   });
 });
 
