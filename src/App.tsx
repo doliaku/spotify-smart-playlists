@@ -16,10 +16,11 @@ import { LIKED_ID, type ModeData, type PlaylistInfo, type SmartPlaylist, type Tr
 
 const POLL_MS = 30_000;
 const LOG_LIMIT = 100;
+const DEMO_LIBRARY_KEY = 'demo.library';
 
 type Mode = 'demo' | 'spotify';
 
-const readDemoLibrary = () => load<DemoLibrary>('demo.library', createDemoLibrary);
+const readDemoLibrary = () => load<DemoLibrary>(DEMO_LIBRARY_KEY, createDemoLibrary);
 const emptyData = (): ModeData => ({ smartPlaylists: [], log: [] });
 const readData = (key: string) => load<ModeData>(key, key === 'data.demo' ? createDemoData : emptyData);
 
@@ -59,7 +60,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
     [session],
   );
   const demo = useMemo(
-    () => createDemoProvider(readDemoLibrary, (library) => save('demo.library', library)),
+    () => createDemoProvider(readDemoLibrary, (library) => save(DEMO_LIBRARY_KEY, library)),
     [],
   );
   const provider = mode === 'demo' ? demo : spotify;
@@ -144,7 +145,8 @@ export default function App({ loginError }: { loginError: Error | null }) {
       };
       const run = async () => {
         if (!isCurrent() || recovery.current.expired || recovery.current.until) return false;
-        const catalog = await syncAll(provider, readData(dataKey).smartPlaylists, hooks, force);
+        const synced = await syncAll(provider, readData(dataKey).smartPlaylists, hooks, force);
+        const catalog = provider === demo ? await demo.listPlaylists() : synced;
         if (!isCurrent()) return false;
         setPlaylists(catalog);
         return true;
@@ -168,7 +170,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
         if (next !== null) void latestSync.current(next);
       }
     },
-    [dataKey, provider, updateData, handleError],
+    [dataKey, demo, provider, updateData, handleError],
   );
 
   const latestSync = useRef(sync);
@@ -210,7 +212,8 @@ export default function App({ loginError }: { loginError: Error | null }) {
   }, [rateLimitUntil]);
 
   useEffect(() => {
-    const onStorage = () => {
+    let cancelled = false;
+    const onStorage = (event: StorageEvent) => {
       // Another tab may have connected a different account or disconnected.
       const nextSession = getSession();
       if (nextSession !== session) {
@@ -222,10 +225,19 @@ export default function App({ loginError }: { loginError: Error | null }) {
         setSession(nextSession);
       }
       setRevision((r) => r + 1);
+      if (dataKey === 'data.demo' && (event.key === `ssp.${DEMO_LIBRARY_KEY}` || event.key === null)) {
+        demo.listPlaylists().then(
+          (updated) => !cancelled && setPlaylists(updated),
+          (e) => !cancelled && setError(asError(e).message),
+        );
+      }
     };
     window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
-  }, [session]);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [dataKey, demo, session]);
 
   const smart = data.smartPlaylists;
   const selected = selection.kind === 'smart' ? smart.find((s) => s.id === selection.id) ?? smart[0] : undefined;
@@ -299,7 +311,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
     updateData(dataKey, (d) => ({ ...d, smartPlaylists: d.smartPlaylists.filter((s) => s.id !== list.id) }));
     if (mode === 'demo' && list.targetId) {
       const library = readDemoLibrary();
-      save('demo.library', { ...library, playlists: library.playlists.filter((p) => p.id !== list.targetId) });
+      save(DEMO_LIBRARY_KEY, { ...library, playlists: library.playlists.filter((p) => p.id !== list.targetId) });
       void latestSync.current();
     }
   };
@@ -314,15 +326,25 @@ export default function App({ loginError }: { loginError: Error | null }) {
   };
 
   const addTrack = (playlistId: string, track: Track) => {
-    save('demo.library', addToDemoPlaylist(readDemoLibrary(), playlistId, track));
+    save(DEMO_LIBRARY_KEY, addToDemoPlaylist(readDemoLibrary(), playlistId, track));
     setAdding(false);
     refresh();
     void latestSync.current();
   };
 
+  const removeTrack = (sourceId: string, track: Track) => {
+    try {
+      demo.removeTrackFromSource(sourceId, track.id);
+      refresh();
+      void latestSync.current();
+    } catch (e) {
+      setError(asError(e).message);
+    }
+  };
+
   const resetDemo = () => {
     if (!window.confirm('¿Volver los datos de demostración al estado inicial?')) return;
-    save('demo.library', createDemoLibrary());
+    save(DEMO_LIBRARY_KEY, createDemoLibrary());
     save('data.demo', createDemoData());
     setEditing(null);
     setSelection({ kind: 'smart', id: 'sample-soda-80' });
@@ -437,6 +459,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
               provider={provider}
               paused={syncPaused}
               onLoadError={handleError}
+              revision={mode === 'demo' ? revision : 0}
               withPopularity={mode === 'demo'}
               onSave={saveSmart}
               onCancel={() => setEditing(null)}
@@ -482,7 +505,11 @@ export default function App({ loginError }: { loginError: Error | null }) {
                 </div>
               )}
               {shown && shown.id === shownId ? (
-                <TrackTable tracks={shown.tracks} withPopularity={mode === 'demo'} />
+                <TrackTable
+                  tracks={shown.tracks}
+                  withPopularity={mode === 'demo'}
+                  onRemoveTrack={source && mode === 'demo' ? (track) => removeTrack(source.id, track) : undefined}
+                />
               ) : (
                 <p className="text-sm text-neutral-500">{selected?.error ? '' : 'Cargando temas…'}</p>
               )}

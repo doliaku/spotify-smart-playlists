@@ -12,6 +12,7 @@ const render = (sourceId: string) =>
       provider={createDemoProvider(createDemoLibrary, () => {})}
       paused={false}
       onLoadError={() => {}}
+      revision={0}
       withPopularity={false}
       onSave={() => {}}
       onCancel={() => {}}
