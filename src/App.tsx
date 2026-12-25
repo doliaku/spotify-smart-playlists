@@ -259,17 +259,17 @@ export default function App({ loginError }: { loginError: string }) {
           <span className="text-accent">♫</span> Playlists inteligentes
         </h1>
         <div
-          className="mx-auto min-w-60 rounded-lg border border-line bg-[#0f1612] px-6 py-1 text-center font-mono text-xs text-emerald-200/80 shadow-inner"
+          className="mx-auto min-w-60 rounded-lg border border-line bg-[#0f1612] px-6 py-1 text-center font-mono text-xs text-emerald-200/80 shadow-inner max-sm:basis-full max-sm:[overflow-wrap:anywhere]"
           role="status"
         >
           <div>{mode === 'demo' ? 'MODO DEMO' : user ? `SPOTIFY · ${user.name}` : 'CONECTANDO…'}</div>
           <div>{syncing ? 'Sincronizando…' : lastRun ? `Sincronizado ${lastRun.toLocaleTimeString('es')} · cada 30 s` : 'Sin sincronizar'}</div>
         </div>
-        <button className="btn" onClick={() => void sync(true)} disabled={syncing}>
+        <button className="btn max-sm:px-3" onClick={() => void sync(true)} disabled={syncing}>
           ⟳ Sincronizar ahora
         </button>
         {mode === 'demo' ? (
-          <button className="btn-primary" onClick={() => (getTokens() ? switchMode('spotify') : setConnecting(true))}>
+          <button className="btn-primary max-sm:px-3" onClick={() => (getTokens() ? switchMode('spotify') : setConnecting(true))}>
             Conectar con Spotify
           </button>
         ) : (
@@ -286,14 +286,14 @@ export default function App({ loginError }: { loginError: string }) {
 
       {mode === 'demo' && (
         <div className="flex flex-wrap items-center gap-3 border-b border-line bg-accent/10 px-4 py-2 text-sm">
-          <span className="min-w-60 flex-1">
+          <span className="min-w-60 flex-1 max-sm:basis-full">
             Estás probando con datos de ejemplo. Agrega un tema a una lista origen y mira cómo las playlists inteligentes se
             actualizan solas.
           </span>
-          <button className="btn-primary" onClick={() => setAdding(true)}>
+          <button className="btn-primary max-sm:min-w-0 max-sm:flex-1 max-sm:px-2 max-sm:text-center" onClick={() => setAdding(true)}>
             + Agregar tema a la lista origen
           </button>
-          <button className="btn" onClick={resetDemo}>
+          <button className="btn max-sm:px-3" onClick={resetDemo}>
             Reiniciar demo
           </button>
         </div>
@@ -337,7 +337,7 @@ export default function App({ loginError }: { loginError: string }) {
           ) : selected || source ? (
             <>
               <div className="mb-4 flex flex-wrap items-end gap-3">
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1 max-sm:basis-full max-sm:[overflow-wrap:anywhere]">
                   <p className="text-xs uppercase tracking-widest text-neutral-500">
                     {selected ? '⚙ Playlist inteligente' : 'Lista origen'}
                   </p>
