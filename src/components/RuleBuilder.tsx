@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { FIELD_LABELS, opsFor, SORT_LABELS } from '../lib/labels';
 import { SpotifyError } from '../lib/errors';
-import { evaluate, isRuleComplete, isTextField } from '../lib/rules';
-import type { MusicProvider, PlaylistInfo, Rule, SmartPlaylist, SortKey, Track } from '../lib/types';
+import { LIMIT_UNITS, SORT_LABELS } from '../lib/labels';
+import { completeRules, evaluate, isRuleComplete, parseLimit } from '../lib/rules';
+import type { LimitUnit, MusicProvider, PlaylistInfo, SmartPlaylist, SortKey, Track, RuleNode } from '../lib/types';
+import { newRule, RuleList } from './RuleList';
 import { TrackTable } from './TrackTable';
 
 interface Props {
@@ -17,10 +18,8 @@ interface Props {
   onCancel(): void;
 }
 
-const newRule = (): Rule => ({ id: crypto.randomUUID(), field: 'artist', op: 'contains', value: '' });
-
-const placeholder = (field: Rule['field']) =>
-  field === 'year' ? '1985' : field === 'duration' ? '3:30' : field === 'popularity' ? '0-100' : 'Soda Stereo';
+const hasValue = (rule: RuleNode): boolean =>
+  'rules' in rule ? rule.rules.some(hasValue) : Boolean(rule.value.trim() || (rule.op === 'between' && rule.value2?.trim()));
 
 export function RuleBuilder({ initial, sources, provider, paused, onLoadError, revision, withPopularity, onSave, onCancel }: Props) {
   const [list, setList] = useState<SmartPlaylist>(
@@ -37,8 +36,16 @@ export function RuleBuilder({ initial, sources, provider, paused, onLoadError, r
   );
   const [loaded, setLoaded] = useState<{ id: string; tracks: Track[]; error?: string } | null>(null);
   const change = (patch: Partial<SmartPlaylist>) => setList((l) => ({ ...l, ...patch }));
-  const changeRule = (id: string, patch: Partial<Rule>) =>
-    change({ rules: list.rules.map((r) => (r.id === id ? { ...r, ...patch } : r)) });
+  // Kept as typed: "0." on the way to "0.5" is not a limit yet.
+  const [limitText, setLimitText] = useState(() => String(list.limit ?? ''));
+  const changeLimit = (raw: string, limitUnit: LimitUnit = 'tracks') => {
+    const limit = parseLimit(raw, limitUnit);
+    setLimitText(limitUnit === 'tracks' && limit ? String(limit) : raw);
+    change({ limit, limitUnit });
+  };
+  // Reloads the preview when the source list changes while the editor is open.
+  const chosen = sources.find((s) => s.id === list.sourceId);
+  const version = `${chosen?.total}:${chosen?.snapshotId}`;
 
   useEffect(() => {
     if (paused) return;
@@ -53,18 +60,19 @@ export function RuleBuilder({ initial, sources, provider, paused, onLoadError, r
       },
     );
     return () => void (cancelled = true);
-  }, [list.sourceId, provider, paused, onLoadError, revision]);
+  }, [list.sourceId, provider, version, paused, onLoadError, revision]);
 
   const source = loaded?.id === list.sourceId ? loaded : null;
-  const hasRuleValue = list.rules.some((rule) => rule.value.trim() || (rule.op === 'between' && rule.value2?.trim()));
+  const hasRuleValue = list.rules.some(hasValue);
   const complete = list.rules.length > 0 && list.rules.every(isRuleComplete);
   const preview = useMemo(
-    () => evaluate(source?.tracks ?? [], { ...list, rules: list.rules.filter(isRuleComplete) }),
+    () => evaluate(source?.tracks ?? [], { ...list, rules: completeRules(list.rules) }),
     [source, list],
   );
   const artists = useMemo(() => [...new Set(source?.tracks.flatMap((t) => t.artists))].sort(), [source]);
   const hasSource = sources.some((s) => s.id === list.sourceId);
-  const valid = complete && list.name.trim() !== '' && hasSource;
+  const badLimit = limitText !== '' && parseLimit(limitText, list.limitUnit) === null;
+  const valid = complete && list.name.trim() !== '' && hasSource && !badLimit;
   const focusName = typeof window !== 'undefined' && window.matchMedia('(min-width: 64rem)').matches;
 
   return (
@@ -99,78 +107,12 @@ export function RuleBuilder({ initial, sources, provider, paused, onLoadError, r
           </label>
         </div>
 
-        <div className="flex items-center gap-2 text-sm max-sm:flex-wrap">
-          Si cumple
-          <span>
-            <select className="field" aria-label="Combinar reglas" value={list.match} onChange={(e) => change({ match: e.target.value as 'all' | 'any' })}>
-              <option value="all">todas las reglas</option>
-              <option value="any">al menos una regla</option>
-            </select>:
-          </span>
-        </div>
-
-        {list.rules.map((rule) => (
-          <div key={rule.id} className="flex flex-wrap items-center gap-2 max-sm:grid max-sm:grid-cols-2 max-sm:rounded-lg max-sm:border max-sm:border-line max-sm:p-2">
-            <select
-              className="field"
-              aria-label="Campo"
-              value={rule.field}
-              onChange={(e) => {
-                const field = e.target.value as Rule['field'];
-                const op = isTextField(field) ? 'contains' : field === 'year' ? 'between' : 'after';
-                changeRule(rule.id, { field, op, value: '', value2: '' });
-              }}
-            >
-              {Object.entries(FIELD_LABELS)
-                .filter(([field]) => withPopularity || field !== 'popularity')
-                .map(([field, label]) => (
-                  <option key={field} value={field}>
-                    {label}
-                  </option>
-                ))}
-            </select>
-            <select className="field" aria-label="Condición" value={rule.op} onChange={(e) => changeRule(rule.id, { op: e.target.value as Rule['op'] })}>
-              {Object.entries(opsFor(rule.field)).map(([op, label]) => (
-                <option key={op} value={op}>
-                  {label}
-                </option>
-              ))}
-            </select>
-            <div className="max-sm:col-span-2 max-sm:flex max-sm:items-center max-sm:gap-2 sm:contents">
-              <input
-                className="field w-44 flex-1"
-                aria-label="Valor"
-                list={rule.field === 'artist' ? 'artists' : undefined}
-                value={rule.value}
-                placeholder={placeholder(rule.field)}
-                onChange={(e) => changeRule(rule.id, { value: e.target.value })}
-              />
-              {rule.op === 'between' && (
-                <>
-                  <span className="text-sm">y</span>
-                  <input
-                    className="field w-28 max-sm:flex-1"
-                    aria-label="Valor final"
-                    value={rule.value2 ?? ''}
-                    placeholder={rule.field === 'year' ? '1989' : placeholder(rule.field)}
-                    onChange={(e) => changeRule(rule.id, { value2: e.target.value })}
-                  />
-                </>
-              )}
-              <button type="button" className="btn max-sm:shrink-0" aria-label="Quitar regla" disabled={list.rules.length === 1} onClick={() => change({ rules: list.rules.filter((r) => r.id !== rule.id) })}>
-                −
-              </button>
-            </div>
-          </div>
-        ))}
+        <RuleList match={list.match} rules={list.rules} withPopularity={withPopularity} onChange={change} />
         <datalist id="artists">
           {artists.map((a) => (
             <option key={a} value={a} />
           ))}
         </datalist>
-        <button type="button" className="btn" onClick={() => change({ rules: [...list.rules, newRule()] })}>
-          + Agregar regla
-        </button>
 
         <div className="flex flex-wrap items-center gap-2 border-t border-line pt-4 text-sm">
           Ordenar por
@@ -187,13 +129,21 @@ export function RuleBuilder({ initial, sources, provider, paused, onLoadError, r
           <input
             className="field w-24"
             type="number"
-            min={1}
-            aria-label="Límite de temas"
+            min={(list.limitUnit ?? 'tracks') === 'tracks' ? 1 : 0}
+            step={(list.limitUnit ?? 'tracks') === 'tracks' ? 1 : 'any'}
+            aria-label="Límite"
+            aria-invalid={badLimit}
             placeholder="sin límite"
-            value={list.limit ?? ''}
-            onChange={(e) => change({ limit: Number(e.target.value) >= 1 ? Math.floor(Number(e.target.value)) : null })}
+            value={limitText}
+            onChange={(e) => changeLimit(e.target.value, list.limitUnit)}
           />
-          temas
+          <select className="field" aria-label="Unidad del límite" value={list.limitUnit ?? 'tracks'} onChange={(e) => changeLimit(limitText, e.target.value as LimitUnit)}>
+            {Object.entries(LIMIT_UNITS).map(([unit, label]) => (
+              <option key={unit} value={unit}>
+                {label}
+              </option>
+            ))}
+          </select>
         </div>
         <p className="text-xs text-neutral-500">
           El año es el de publicación del álbum en Spotify: una remasterización o compilado puede figurar con un año posterior.
@@ -211,6 +161,8 @@ export function RuleBuilder({ initial, sources, provider, paused, onLoadError, r
           <span className="text-sm text-neutral-400">
             {!hasSource
               ? 'Elige una lista origen para guardarla.'
+              : badLimit
+                ? `El límite debe ser ${(list.limitUnit ?? 'tracks') === 'tracks' ? 'un número entero de 1 o más' : 'mayor que 0'}, o quedar vacío para no limitar.`
               : !hasRuleValue && !list.name.trim()
                 ? 'Para guardar la playlist, escribe un nombre y completa todas las reglas.'
                 : complete
@@ -226,6 +178,7 @@ export function RuleBuilder({ initial, sources, provider, paused, onLoadError, r
         <TrackTable
           tracks={preview}
           withPopularity={withPopularity}
+          withAdded
           emptyMessage={hasRuleValue ? undefined : 'Escribe un valor en las reglas para ver los temas que coinciden.'}
         />
       )}

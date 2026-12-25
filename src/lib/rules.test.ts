@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { evaluate, isRuleComplete, matchesRule } from './rules';
+import { describeCriteria } from './labels';
+import { completeRules, evaluate, isRuleComplete, matchesRule, parseLimit } from './rules';
 import type { Criteria, Rule, Track } from './types';
 
 const track = (id: string, patch: Partial<Track> = {}): Track => ({
@@ -70,5 +71,140 @@ describe('evaluate', () => {
 
   it('matches nothing without rules', () => {
     expect(evaluate(tracks, criteria({ match: 'all' }))).toEqual([]);
+  });
+});
+
+const NOW = new Date(2026, 2, 31, 12);
+const added = (id: string, date: Date, patch: Partial<Track> = {}) => track(id, { addedAt: date.toISOString(), ...patch });
+const run = (tracks: Track[], patch: Partial<Criteria> & { id?: string }) =>
+  evaluate(tracks, { ...criteria(patch), id: patch.id }, NOW).map((t) => t.id);
+
+describe('rule groups', () => {
+  const tracks = [
+    track('soda80', { artists: ['Soda Stereo'], year: 1986 }),
+    track('soda90', { artists: ['Soda Stereo'], year: 1992 }),
+    track('charly80', { year: 1983 }),
+    track('charly90', { year: 1994 }),
+    track('floyd80', { artists: ['Pink Floyd'], year: 1987 }),
+  ];
+  const bands = { id: 'g', match: 'any' as const, rules: [rule('artist', 'is', 'Soda Stereo'), rule('artist', 'is', 'Charly García')] };
+  const eighties = rule('year', 'between', '1980', '1989');
+
+  it('nests OR inside AND and AND inside OR', () => {
+    expect(run(tracks, { rules: [bands, eighties] })).toEqual(['soda80', 'charly80']);
+    const soda = { id: 's', match: 'all' as const, rules: [rule('artist', 'is', 'Soda Stereo'), eighties] };
+    const charly = { id: 'c', match: 'all' as const, rules: [rule('artist', 'is', 'Charly García'), rule('year', 'after', '1990')] };
+    expect(run(tracks, { match: 'any', rules: [soda, charly] })).toEqual(['soda80', 'charly90']);
+  });
+
+  it('is incomplete with an unfinished or missing rule, and previews without it', () => {
+    const half = { ...bands, rules: [...bands.rules, rule('title', 'is', '')] };
+    expect(isRuleComplete(half)).toBe(false);
+    expect(isRuleComplete({ ...bands, rules: [] })).toBe(false);
+    expect(completeRules([half, { ...bands, rules: [rule('title', 'is', '')] }])).toEqual([bands]);
+  });
+
+  it('describes groups with parentheses', () => {
+    expect(describeCriteria(criteria({ rules: [bands, eighties], limit: 2, limitUnit: 'hours' }))).toBe(
+      '(Artista es Soda Stereo o Artista es Charly García) y Año está entre 1980 y 1989 · máx. 2 horas',
+    );
+  });
+});
+
+describe('new conditions', () => {
+  it('supports "ends with", "is not" and typographic apostrophes', () => {
+    const t = track('a', { title: 'Don’t Stop' });
+    expect(matchesRule(t, rule('title', 'endsWith', 'STOP'))).toBe(true);
+    expect(matchesRule(t, rule('title', 'endsWith', "don't"))).toBe(false);
+    expect(matchesRule(t, rule('title', 'is', "Don't stop"))).toBe(true);
+    expect(matchesRule(t, rule('year', 'isNot', '1984'))).toBe(false);
+    expect(matchesRule(t, rule('year', 'isNot', '1985'))).toBe(true);
+    expect(matchesRule(track('b', { year: null }), rule('year', 'isNot', '1985'))).toBe(false);
+  });
+
+  it('rejects years that are not four digits', () => {
+    for (const bad of ['80', '19844', '1984.5']) expect(isRuleComplete(rule('year', 'equals', bad))).toBe(false);
+    expect(isRuleComplete(rule('year', 'between', '1980', '89'))).toBe(false);
+  });
+
+  it('keeps accepting whole years written with decimals', () => {
+    for (const year of ['1984.0', '1984,00']) expect(matchesRule(track('a'), rule('year', 'equals', year))).toBe(true);
+    expect(isRuleComplete(rule('year', 'between', '1980.0', '1989.0'))).toBe(true);
+    expect(isRuleComplete(rule('year', 'equals', '80.0'))).toBe(false);
+  });
+
+  it('filters by date added, relative and absolute', () => {
+    const tracks = [
+      added('today', new Date(2026, 2, 31, 9)),
+      added('lastMonth', new Date(2026, 1, 28, 13)),
+      added('old', new Date(2025, 11, 1, 12)),
+      track('unknown'),
+    ];
+    const by = (op: Rule['op'], value: string, value2?: string) => run(tracks, { rules: [rule('added', op, value, value2)] });
+    expect(by('inLast', '7', 'days')).toEqual(['today']);
+    expect(by('inLast', '5', 'weeks')).toEqual(['today', 'lastMonth']);
+    // One month before March 31 is February 28, not March 3.
+    expect(by('inLast', '1', 'months')).toEqual(['today', 'lastMonth']);
+    expect(by('notInLast', '1', 'months')).toEqual(['old']);
+    expect(by('equals', '2026-02-28')).toEqual(['lastMonth']);
+    expect(by('isNot', '2026-02-28')).toEqual(['today', 'old']);
+    expect(by('before', '2026-02-28')).toEqual(['old']);
+    expect(by('after', '2026-02-28')).toEqual(['today']);
+    expect(by('between', '2026-02-28', '2025-12-01')).toEqual(['lastMonth', 'old']);
+    for (const bad of ['0', '-1', '1.5', '']) expect(isRuleComplete(rule('added', 'inLast', bad))).toBe(false);
+  });
+});
+
+describe('limits and sorting', () => {
+  const tracks = [
+    added('b', new Date(2026, 0, 2), { album: 'B', durationMs: 4 * 60_000 }),
+    added('c', new Date(2026, 0, 3), { album: 'C', durationMs: 50 * 60_000 }),
+    added('a', new Date(2026, 0, 1), { album: 'A', durationMs: 2 * 60_000 }),
+  ];
+  const rules = [rule('year', 'after', '1900')];
+
+  it('sorts by date added, album and longest duration', () => {
+    expect(run(tracks, { rules, sort: 'addedDesc' })).toEqual(['c', 'b', 'a']);
+    expect(run(tracks, { rules, sort: 'addedAsc' })).toEqual(['a', 'b', 'c']);
+    expect(run(tracks, { rules, sort: 'album' })).toEqual(['a', 'b', 'c']);
+    expect(run(tracks, { rules, sort: 'durationDesc' })).toEqual(['c', 'b', 'a']);
+  });
+
+  it('dates a repeated track by its latest copy', () => {
+    const repeated = [
+      added('a', new Date(2025, 0, 1)),
+      added('b', new Date(2026, 1, 1)),
+      added('a', new Date(2026, 2, 30)),
+      track('a'),
+    ];
+    expect(run(repeated, { rules: [rule('added', 'inLast', '7', 'days')] })).toEqual(['a']);
+    expect(run(repeated, { rules, sort: 'addedDesc' })).toEqual(['a', 'b']);
+    expect(run(repeated, { rules })).toEqual(['a', 'b']);
+  });
+
+  it('limits by total time without going over', () => {
+    const by = (limit: number, limitUnit: Criteria['limitUnit']) => run(tracks, { rules, limit, limitUnit });
+    expect(by(54, 'minutes')).toEqual(['b', 'c']);
+    expect(by(53, 'minutes')).toEqual(['b']);
+    expect(by(3, 'minutes')).toEqual([]);
+    expect(by(1, 'hours')).toEqual(['b', 'c', 'a']);
+    expect(by(1, 'tracks')).toEqual(['b']);
+  });
+
+  it('takes fractions of time but only whole tracks', () => {
+    expect(parseLimit('1.5', 'hours')).toBe(1.5);
+    expect(parseLimit('0.5', 'minutes')).toBe(0.5);
+    expect(parseLimit('1.5')).toBe(1);
+    for (const none of ['', '0', '-1', 'x']) expect(parseLimit(none, 'hours')).toBeNull();
+    expect(parseLimit('0.5')).toBeNull();
+    expect(run(tracks, { rules, limit: 0.1, limitUnit: 'hours' })).toEqual(['b']);
+  });
+
+  it('shuffles the same way on every evaluation, per playlist', () => {
+    const many = Array.from({ length: 20 }, (_, i) => track(String(i)));
+    const first = run(many, { id: 'x', rules, sort: 'random' });
+    expect(run([...many].reverse(), { id: 'x', rules, sort: 'random' })).toEqual(first);
+    expect(first).not.toEqual(many.map((t) => t.id));
+    expect(run(many, { id: 'y', rules, sort: 'random' })).not.toEqual(first);
   });
 });

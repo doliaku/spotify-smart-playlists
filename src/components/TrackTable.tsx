@@ -5,12 +5,15 @@ const clock = (ms: number) => {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 };
 
-export function TrackTable({ tracks, withPopularity, emptyMessage = 'Sin temas.', onRemoveTrack }: {
+interface Props {
   tracks: Track[];
   withPopularity: boolean;
+  withAdded?: boolean;
   emptyMessage?: string;
   onRemoveTrack?: (track: Track) => void;
-}) {
+}
+
+export function TrackTable({ tracks, withPopularity, withAdded, emptyMessage = 'Sin temas.', onRemoveTrack }: Props) {
   if (tracks.length === 0) {
     return <p className="rounded-md border border-dashed border-line p-6 text-center text-sm text-neutral-500">{emptyMessage}</p>;
   }
@@ -19,7 +22,7 @@ export function TrackTable({ tracks, withPopularity, emptyMessage = 'Sin temas.'
       <table role="table" aria-label="Temas" className="w-full text-left text-sm max-sm:block">
         <thead role="rowgroup" className="bg-raised text-xs uppercase text-neutral-400 max-sm:sr-only">
           <tr role="row">
-            {['#', 'Título', 'Artista', 'Álbum', 'Año', 'Duración', ...(withPopularity ? ['Popularidad'] : [])].map((h) => (
+            {['#', 'Título', 'Artista', 'Álbum', 'Año', 'Duración', ...(withPopularity ? ['Popularidad'] : []), ...(withAdded ? ['Agregado'] : [])].map((h) => (
               <th key={h} role="columnheader" scope="col" className="px-3 py-2 font-semibold">
                 {h}
               </th>
@@ -39,6 +42,11 @@ export function TrackTable({ tracks, withPopularity, emptyMessage = 'Sin temas.'
               {withPopularity && (
                 <td role="cell" className="max-sm:col-start-2 max-sm:row-start-4 max-sm:text-xs max-sm:text-neutral-400 sm:px-3 sm:py-1.5">
                   <span aria-hidden="true" className="sm:hidden">Popularidad: </span>{t.popularity ?? '—'}
+                </td>
+              )}
+              {withAdded && (
+                <td role="cell" className="max-sm:col-start-2 max-sm:row-start-5 max-sm:text-xs max-sm:text-neutral-400 sm:px-3 sm:py-1.5">
+                  <span aria-hidden="true" className="sm:hidden">Agregado: </span>{t.addedAt ? new Date(t.addedAt).toLocaleDateString('es') : '—'}
                 </td>
               )}
               {onRemoveTrack && (

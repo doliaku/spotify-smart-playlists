@@ -8,28 +8,55 @@ export interface Track {
   durationMs: number;
   /** 0-100. Only the demo catalog has it: Spotify's Personal tier does not return it. */
   popularity: number | null;
+  /** ISO date the track was added to the list it was read from. */
+  addedAt?: string | null;
 }
 
 export type TextField = 'artist' | 'title' | 'album';
 export type NumberField = 'year' | 'duration' | 'popularity';
-export type TextOp = 'contains' | 'notContains' | 'is' | 'isNot' | 'startsWith';
-export type NumberOp = 'equals' | 'before' | 'after' | 'between';
+export type TextOp = 'contains' | 'notContains' | 'is' | 'isNot' | 'startsWith' | 'endsWith';
+export type NumberOp = 'equals' | 'isNot' | 'before' | 'after' | 'between';
+export type DateOp = NumberOp | 'inLast' | 'notInLast';
 
 export interface Rule {
   id: string;
-  field: TextField | NumberField;
-  op: TextOp | NumberOp;
+  field: TextField | NumberField | 'added';
+  op: TextOp | DateOp;
   value: string;
   value2?: string;
 }
 
-export type SortKey = 'source' | 'yearAsc' | 'yearDesc' | 'title' | 'artist' | 'popularity' | 'duration';
+export interface RuleGroup {
+  id: string;
+  match: 'all' | 'any';
+  rules: RuleNode[];
+}
+
+export type RuleNode = Rule | RuleGroup;
+
+export type SortKey =
+  | 'source'
+  | 'yearAsc'
+  | 'yearDesc'
+  | 'addedDesc'
+  | 'addedAsc'
+  | 'title'
+  | 'artist'
+  | 'album'
+  | 'popularity'
+  | 'duration'
+  | 'durationDesc'
+  | 'random';
+
+export type LimitUnit = 'tracks' | 'minutes' | 'hours';
 
 export interface Criteria {
   match: 'all' | 'any';
-  rules: Rule[];
+  rules: RuleNode[];
   sort: SortKey;
   limit: number | null;
+  /** Tracks when absent. */
+  limitUnit?: LimitUnit;
 }
 
 export const LIKED_ID = 'liked';

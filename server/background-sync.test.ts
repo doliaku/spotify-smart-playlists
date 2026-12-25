@@ -80,7 +80,8 @@ function spotifyMock() {
         return json({ items: uris.map((uri) => {
           const track = uri.split(':').at(-1)!;
           return {
-            item: { id: track, uri, name: track, type: 'track', artists: [{ name: track === 'other' ? 'Other Band' : 'Matching Band' }] },
+            added_at: track === 'kept' ? '2026-01-02T00:00:00Z' : '2026-01-01T00:00:00Z',
+            item: { id: track, uri, name: track, type: 'track', duration_ms: 60_000, artists: [{ name: track === 'other' ? 'Other Band' : 'Matching Band' }] },
           };
         }), next: null });
       }
@@ -373,5 +374,42 @@ describe('server-only Spotify sync', () => {
     await api('smart-playlists', 'PUT', { smartPlaylists: [] });
     expect(await (await api('smart-playlists', 'PUT', { smartPlaylists: [list], migrate: true })).json())
       .toMatchObject({ imported: false, canImport: false, smartPlaylists: [] });
+  });
+
+  it('saves and syncs nested rules, dates added, and fractional time limits', async () => {
+    await listen(false);
+    await connect();
+    const definition = {
+      ...list,
+      rules: [{ id: 'group', match: 'any', rules: [
+        { ...rule, op: 'endsWith', value: 'Band' },
+        { id: 'date', field: 'added', op: 'after', value: '2025-12-31' },
+      ] }],
+      sort: 'addedDesc',
+      limit: 1.5,
+      limitUnit: 'minutes',
+    };
+    const result = await api('smart-playlists', 'PUT', { smartPlaylists: [definition] });
+    expect(result.status).toBe(200);
+    expect(await result.json()).toMatchObject({ smartPlaylists: [definition] });
+    expect((await api('sync', 'POST')).status).toBe(200);
+    expect(targetTracks()).toEqual(['spotify:track:kept']);
+  });
+
+  it('rejects malformed rule groups and invalid limit or sort options', async () => {
+    await listen(false);
+    await connect();
+    for (const patch of [
+      { rules: [{ id: 'group', match: 'all', rules: [] }] },
+      { rules: [{ id: 'group', match: 'any', rules: [null] }] },
+      { rules: [{ ...rule, op: 'inLast' }] },
+      { limit: 1.5, limitUnit: 'tracks' },
+      { limit: 1, limitUnit: 'weeks' },
+      { sort: 'constructor' },
+    ]) {
+      expect((await api('smart-playlists', 'PUT', { smartPlaylists: [{ ...list, ...patch }] })).status).toBe(400);
+    }
+    expect((await api('smart-playlists', 'PUT', { smartPlaylists: [] })).status).toBe(200);
+    expect(await (await api('state')).json()).toMatchObject({ smartPlaylists: [] });
   });
 });

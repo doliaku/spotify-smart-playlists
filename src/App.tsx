@@ -372,7 +372,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
         ? d.smartPlaylists.map((s) =>
             // Sync fields may have changed while the editor was open.
             s.id === list.id
-              ? { ...s, name: list.name, sourceId: list.sourceId, match: list.match, rules: list.rules, sort: list.sort, limit: list.limit, error: undefined }
+              ? { ...s, name: list.name, sourceId: list.sourceId, match: list.match, rules: list.rules, sort: list.sort, limit: list.limit, limitUnit: list.limitUnit, error: undefined }
               : s,
           )
         : [...d.smartPlaylists, list],
@@ -595,6 +595,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
                 <TrackTable
                   tracks={shown.tracks}
                   withPopularity={mode === 'demo'}
+                  withAdded={!selected}
                   onRemoveTrack={source && mode === 'demo' ? (track) => removeTrack(source.id, track) : undefined}
                 />
               ) : (

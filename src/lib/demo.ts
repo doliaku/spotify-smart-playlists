@@ -3,7 +3,7 @@ import { LIKED_ID, type ModeData, type MusicProvider, type SmartPlaylist, type T
 
 export interface DemoLibrary {
   catalog: Track[];
-  playlists: { id: string; name: string; trackIds: string[]; managed?: boolean }[];
+  playlists: { id: string; name: string; trackIds: string[]; added?: Record<string, string>; managed?: boolean }[];
 }
 
 type Row = [title: string, artist: string, album: string, year: number, duration: string, popularity: number];
@@ -58,10 +58,32 @@ const catalog: Track[] = rows.map(([title, artist, album, year, duration, popula
 
 const ids = (...titles: string[]) => titles.map((title) => catalog.find((t) => t.title === title)!.id);
 
+const DAY_MS = 86_400_000;
+
+/** Spreads the sample additions over the past months, following each list's order. */
+function withDates(playlists: DemoLibrary['playlists'], now: Date): DemoLibrary['playlists'] {
+  return playlists.map((p) => ({
+    ...p,
+    added: Object.fromEntries(
+      p.trackIds.map((id, i) => {
+        const age = p.id === LIKED_ID ? i : p.trackIds.length - 1 - i;
+        return [id, new Date(now.getTime() - (3 + age * 11) * DAY_MS).toISOString()];
+      }),
+    ),
+  }));
+}
+
+export function demoTracks(library: DemoLibrary, playlistId: string): Track[] {
+  const playlist = library.playlists.find((p) => p.id === playlistId);
+  if (!playlist) throw new Error('No se encontró la playlist.');
+  const byId = new Map(library.catalog.map((t) => [t.id, t]));
+  return playlist.trackIds.map((id) => ({ ...byId.get(id)!, addedAt: playlist.added?.[id] ?? null }));
+}
+
 /** Some catalog tracks are deliberately left out of every list so they can be added while trying the demo. */
-export const createDemoLibrary = (): DemoLibrary => ({
+export const createDemoLibrary = (now = new Date()): DemoLibrary => ({
   catalog: structuredClone(catalog),
-  playlists: [
+  playlists: withDates([
     {
       id: LIKED_ID,
       name: 'Canciones que te gustan',
@@ -92,7 +114,7 @@ export const createDemoLibrary = (): DemoLibrary => ({
       name: 'Mix para la ruta',
       trackIds: ids('Money', 'Around the World', 'Digital Love', 'Do I Wanna Know?', 'Persiana americana'),
     },
-  ],
+  ], now),
 });
 
 export const createDemoData = (): ModeData => ({
@@ -133,20 +155,15 @@ export function addToDemoPlaylist(library: DemoLibrary, playlistId: string, trac
   if (playlist && !playlist.trackIds.includes(track.id)) {
     if (playlistId === LIKED_ID) playlist.trackIds.unshift(track.id);
     else playlist.trackIds.push(track.id);
+    playlist.added = { ...playlist.added, [track.id]: new Date().toISOString() };
   }
   return next;
 }
 
-const tracksInPlaylist = (library: DemoLibrary, playlist: DemoLibrary['playlists'][number]): Track[] => {
-  const byId = new Map(library.catalog.map((track) => [track.id, track]));
-  return playlist.trackIds.map((id) => byId.get(id)!);
-};
-
 export function previewDemoTrack(library: DemoLibrary, sourceId: string, track: Track, smart: SmartPlaylist[]): SmartPlaylist[] {
   const next = addToDemoPlaylist(library, sourceId, track);
-  const source = next.playlists.find((p) => p.id === sourceId);
-  if (!source) return [];
-  const tracks = tracksInPlaylist(next, source);
+  if (!next.playlists.some((p) => p.id === sourceId)) return [];
+  const tracks = demoTracks(next, sourceId);
   return smart.filter((list) => list.sourceId === sourceId && evaluate(tracks, list).some((t) => t.id === track.id));
 }
 
@@ -170,8 +187,7 @@ export function createDemoProvider(
       return read().playlists.map((p) => ({ id: p.id, name: p.name, total: p.trackIds.length }));
     },
     async getTracks(id) {
-      const library = read();
-      return tracksInPlaylist(library, find(library, id));
+      return demoTracks(read(), id);
     },
     removeTrackFromSource(sourceId, trackId) {
       update(sourceId, (source) => {

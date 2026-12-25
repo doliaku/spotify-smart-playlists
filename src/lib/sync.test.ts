@@ -143,8 +143,8 @@ describe('syncAll', () => {
       const saved = readData();
       const [soda, radiohead, persiana] = saved.smartPlaylists;
       expect((await reloaded.listPlaylists()).find((p) => p.id === LIKED_ID)?.total).toBe(17);
-      expect(await reloaded.getTracks(LIKED_ID)).not.toContainEqual(track);
-      expect(await reloaded.getTracks('demo-ruta')).toContainEqual(track);
+      expect((await reloaded.getTracks(LIKED_ID)).map((t) => t.id)).not.toContain(track.id);
+      expect((await reloaded.getTracks('demo-ruta')).map((t) => t.id)).toContain(track.id);
       expect([soda.trackCount, radiohead.trackCount, persiana.trackCount]).toEqual([1, 4, 0]);
       expect((await reloaded.getTracks(soda.targetId!)).map((t) => t.title)).toEqual(['En la ciudad de la furia']);
       expect(await reloaded.getTracks(persiana.targetId!)).toEqual([]);
@@ -220,5 +220,17 @@ describe('previewDemoTrack', () => {
     expect(previewDemoTrack(library, LIKED_ID, alreadyLiked, [capped])).toEqual([]);
     const regular = { ...capped, sourceId: 'demo-ruta' };
     expect(previewDemoTrack(library, 'demo-ruta', candidate, [regular])).toEqual([]);
+  });
+});
+
+describe('demo library', () => {
+  it('dates additions so date rules pick up only what is new', async () => {
+    const { lists, run, titles, add } = setup();
+    lists[0].rules = [{ id: 'r', field: 'added', op: 'inLast', value: '1', value2: 'days' }];
+    await run();
+    expect(await titles(lists[0])).toEqual([]);
+    add(LIKED_ID, 'Money');
+    await run();
+    expect(await titles(lists[0])).toEqual(['Money']);
   });
 });
