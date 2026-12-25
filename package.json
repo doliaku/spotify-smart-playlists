@@ -1,0 +1,31 @@
+{
+  "name": "spotify-smart-playlists",
+  "version": "1.0.0",
+  "description": "Playlists inteligentes para Spotify, al estilo del viejo iTunes.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build && mkdir -p dist/callback && cp dist/index.html dist/callback/index.html",
+    "start": "node server/index.js",
+    "test": "vitest run"
+  },
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "express": "^5.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
