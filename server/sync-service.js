@@ -167,7 +167,7 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
       canImport: !account.configured && !account.smartPlaylists.length,
       log: account.log,
       lastRun: account.lastRun ?? null,
-      lastError: account.lastError ?? playCountsErrors.get(account.user.id) ?? null,
+      lastError: account.lastError ?? null,
       playCounts: account.playHistory.counts,
       playCountsError: playCountsErrors.get(account.user.id),
       lastErrorCode: account.lastErrorCode,
@@ -189,7 +189,7 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
           await provider.recordRecentlyPlayed(force);
           playCountsErrors.delete(id);
         } catch (error) {
-          if (!(error instanceof SpotifyError) || error.code !== 'api_error' || error.status !== 403) throw error;
+          if (!(error instanceof SpotifyError) || error.status !== 403) throw error;
           playCountsErrors.set(id, error.message);
         }
         if (account.smartPlaylists.length) {

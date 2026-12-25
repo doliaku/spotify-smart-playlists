@@ -579,6 +579,11 @@ export default function App({ loginError }: { loginError: Error | null }) {
           {error}
         </div>
       )}
+      {mode === 'spotify' && spotifyState?.playCountsError && !error && !syncPaused && (
+        <div role="status" className="border-b border-amber-900 bg-amber-950 px-4 py-2 text-sm text-amber-200">
+          {spotifyState.playCountsError}
+        </div>
+      )}
 
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
         <Sidebar

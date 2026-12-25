@@ -138,6 +138,30 @@ describe('GitHub Pages mode', () => {
     });
     expect(fetcher.mock.calls.every(([url]) => String(url).startsWith('https://api.spotify.com/'))).toBe(true);
   });
+
+  it('saves and syncs unrelated browser playlists when Spotify denies the recent plays scope', async () => {
+    signInHere();
+    localStorage.setItem(tokenKey, JSON.stringify({ ...getTokens(), session: 'old-scope-session' }));
+    const session = getSession();
+    fetcher
+      .mockResolvedValueOnce(Response.json({ id: 'old-scope-account' }))
+      .mockResolvedValueOnce(Response.json({ error: { message: 'Insufficient client scope' } }, { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ total: 0 }))
+      .mockResolvedValueOnce(Response.json({ items: [] }))
+      .mockResolvedValueOnce(Response.json({ total: 0, items: [] }))
+      .mockResolvedValueOnce(Response.json({ id: 'target', name: 'New' }));
+    await updateSpotifyLists(session, [{
+      id: 'list', name: 'New', sourceId: 'liked', match: 'all', limit: null, sort: 'source',
+      rules: [{ id: 'rule', op: 'contains', field: 'title', value: 'live' }],
+    }]);
+    const result = await syncSpotifyLists(session, false);
+    expect(result).toMatchObject({
+      lastError: null,
+      playCountsError: expect.stringContaining('user-read-recently-played'),
+      smartPlaylists: [{ targetId: 'target' }],
+    });
+    expect(result.smartPlaylists[0].error).toBeUndefined();
+  });
 });
 
 describe('completeLogin', () => {

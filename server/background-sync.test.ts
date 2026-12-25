@@ -210,6 +210,20 @@ describe('server-only Spotify sync', () => {
     expect(targetTracks()).toEqual([kept.uri]);
   });
 
+  it('saves and syncs unrelated playlists while the recent plays scope is missing', async () => {
+    await listen(false);
+    await connect();
+    spotify.noRecentScope = true;
+    expect((await api('smart-playlists', 'PUT', { smartPlaylists: [list] })).status).toBe(200);
+    const result = await (await api('sync', 'POST', { force: true })).json();
+    expect(result).toMatchObject({
+      lastError: null,
+      playCountsError: expect.stringContaining('user-read-recently-played'),
+      smartPlaylists: [{ targetId: 'target-1' }],
+    });
+    expect(result.smartPlaylists[0].error).toBeUndefined();
+  });
+
   it('creates and updates a target on scheduled ticks with no browser, then resumes after restart', async () => {
     await listen();
     expect(await (await api('health')).json()).toEqual({ ok: true, scheduler: { running: true, intervalMs: interval }, accounts: 0 });

@@ -206,7 +206,7 @@ export const getSpotifyState = async (expected: string) =>
   isStaticMode()
     ? withBrowserState(expected, async ({ read, provider }) => {
       const playCountsError = await collectBrowserPlays(provider);
-      return { ...read(), lastError: playCountsError ?? null, playCountsError };
+      return { ...read(), playCountsError };
     })
     : authenticated<SpotifyState>(await ensureSession(expected), 'state');
 
@@ -239,7 +239,6 @@ export const syncSpotifyLists = async (expected: string, force: boolean) =>
     ? withBrowserState(expected, async ({ read, write, provider }) => {
       const playCountsError = await collectBrowserPlays(provider);
       const state = read();
-      state.lastError = playCountsError ?? null;
       state.playCountsError = playCountsError;
       if (!state.smartPlaylists.length) return state;
       await syncAll(provider, state.smartPlaylists, {
@@ -262,7 +261,7 @@ async function collectBrowserPlays(provider: ReturnType<typeof createSpotifyProv
   try {
     await provider.recordRecentlyPlayed();
   } catch (error) {
-    if (!(error instanceof SpotifyError) || error.code !== 'api_error' || error.status !== 403) throw error;
+    if (!(error instanceof SpotifyError) || error.status !== 403) throw error;
     return error.message;
   }
 }
