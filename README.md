@@ -27,7 +27,7 @@ La app arranca en **modo demo**, sin cuenta de Spotify.
 
 ## Límites
 
-- Spotify se sincroniza en el servidor cada 60 s, incluso con el navegador cerrado. «Desconectar» detiene la sincronización.
+- Spotify se sincroniza en el servidor cada 60 s, incluso con el navegador cerrado. «Desconectar», en el menú ☰, detiene la sincronización.
 - El modo demo sigue guardando los datos en el navegador y se sincroniza cada 30 s mientras la app está abierta.
 - Las playlists inteligentes son espejo de sus reglas: los cambios hechos a mano en Spotify se sobrescriben.
 - El año es el de publicación del álbum (una remasterización puede tener un año posterior).

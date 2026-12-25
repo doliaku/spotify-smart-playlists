@@ -26,7 +26,10 @@ function browser(entries: Record<string, unknown>) {
 
 const tokens = { clientId: 'a'.repeat(32), accessToken: 'a', refreshToken: 'r', expiresAt: 0, session: 's' };
 
-const menu = () => renderToStaticMarkup(<MenuItems session="s" busy={false} notice="" setNotice={() => {}} />);
+const account = { disconnecting: false, onViewDemo() {}, onDisconnect() {} };
+const menu = (connected = false) => renderToStaticMarkup(
+  <MenuItems session="s" busy={false} account={connected ? account : undefined} notice="" setNotice={() => {}} />,
+);
 
 describe('header menu', () => {
   it.each(['spotify', 'demo'])('is a closed hamburger with a stored token before Spotify answers, in %s mode', (mode) => {
@@ -37,6 +40,18 @@ describe('header menu', () => {
     expect(menu()).toContain('Copiar Client ID');
     expect(menu()).toContain('Copiar token de renovación');
     expect(menu()).toContain('Exportar reglas');
+  });
+
+  it('holds «Ver demo» and «Desconectar» instead of the top bar, in server mode too', () => {
+    browser({ 'ssp.tokens': { userId: 'u', sessionKey: 'k' }, 'ssp.mode': 'spotify' });
+    vi.stubEnv('VITE_STATIC_MODE', 'false');
+    const html = renderToStaticMarkup(<App loginError={null} />);
+    expect(html).toContain('aria-label="Menú"');
+    expect(html).not.toContain('Ver demo');
+    expect(html).not.toContain('Desconectar');
+    expect(menu(true)).toContain('Ver demo');
+    expect(menu(true)).toContain('Desconectar');
+    expect(menu(true)).not.toContain('Client ID');
   });
 
   it('keeps only the Client ID after disconnecting', () => {

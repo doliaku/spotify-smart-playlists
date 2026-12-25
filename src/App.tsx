@@ -550,7 +550,7 @@ export default function App({ loginError }: { loginError: Error | null }) {
         <button className="btn max-sm:px-3" onClick={() => void sync(true)} disabled={busy || syncPaused}>
           ⟳ Sincronizar ahora
         </button>
-        {mode === 'demo' ? (
+        {mode === 'demo' && (
           <>
             <button className="btn-primary max-sm:px-3" onClick={() => (hasSession() ? switchMode('spotify') : void reconnect())}>
               Conectar con Spotify
@@ -561,17 +561,13 @@ export default function App({ loginError }: { loginError: Error | null }) {
               </button>
             )}
           </>
-        ) : (
-          <>
-            <button className="btn" onClick={viewDemo} disabled={disconnecting}>
-              Ver demo
-            </button>
-            <button className="btn" onClick={() => void disconnectSpotify()} disabled={disconnecting}>
-              Desconectar
-            </button>
-          </>
         )}
-        <HeaderMenu key={session} session={session} busy={busy} />
+        <HeaderMenu
+          key={session}
+          session={session}
+          busy={busy}
+          account={mode === 'spotify' ? { disconnecting, onViewDemo: viewDemo, onDisconnect: () => void disconnectSpotify() } : undefined}
+        />
       </header>
 
       {mode === 'demo' && (

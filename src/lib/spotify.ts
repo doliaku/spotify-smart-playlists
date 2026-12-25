@@ -178,7 +178,7 @@ export function createSpotifyProvider(
       if (!(error instanceof SpotifyError) || error.status !== 403) throw error;
       throw new SpotifyError(
         'api_error',
-        'Falta el permiso para leer tus temas más escuchados (user-top-read). Toca “Desconectar” y vuelve a conectar Spotify para concederlo.',
+        'Falta el permiso para leer tus temas más escuchados (user-top-read). Toca “Desconectar” (menú ☰) y vuelve a conectar Spotify para concederlo.',
         undefined,
         403,
       );
@@ -229,7 +229,7 @@ export function createSpotifyProvider(
     if (response.status === 401 || response.status === 403) {
       throw new SpotifyError(
         'api_error',
-        'Para subir portadas, toca “Desconectar” y vuelve a conectar Spotify una vez (permiso ugc-image-upload).',
+        'Para subir portadas, toca “Desconectar” (menú ☰) y vuelve a conectar Spotify una vez (permiso ugc-image-upload).',
         undefined,
         403,
       );
@@ -255,7 +255,7 @@ export function createSpotifyProvider(
         recentAt = Date.now();
         recentForbidden = new SpotifyError(
           'api_error',
-          'Falta el permiso para leer tus reproducciones recientes (user-read-recently-played). Toca “Desconectar” y vuelve a conectar Spotify para concederlo.',
+          'Falta el permiso para leer tus reproducciones recientes (user-read-recently-played). Toca “Desconectar” (menú ☰) y vuelve a conectar Spotify para concederlo.',
           undefined,
           403,
         );
