@@ -44,9 +44,10 @@ export function describeCriteria({ match, rules, sort, limit }: Criteria): strin
   const text = rules
     .map((r) => {
       const value = r.op === 'between' ? `${r.value} y ${r.value2}` : r.value;
-      return `${FIELD_LABELS[r.field]} ${opsFor(r.field)[r.op]} ${value}`;
+      const field = r.field === 'artist' ? 'Artista' : r.field === 'year' ? 'Año' : FIELD_LABELS[r.field];
+      return `${field} ${opsFor(r.field)[r.op]} ${value}`;
     })
     .join(match === 'all' ? ' y ' : ' o ');
-  const extras = [sort !== 'source' && `orden: ${SORT_LABELS[sort]}`, limit && `máx. ${limit} temas`].filter(Boolean);
+  const extras = [sort !== 'source' && `Orden: ${SORT_LABELS[sort]}`, limit && `máx. ${limit} temas`].filter(Boolean);
   return [text, ...extras].join(' · ');
 }
