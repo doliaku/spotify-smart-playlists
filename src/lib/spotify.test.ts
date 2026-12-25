@@ -55,6 +55,7 @@ describe('recently played', () => {
     expect(counted.map((track) => track.playCount)).toEqual([1, 0]);
     expect(fetcher).toHaveBeenCalledExactlyOnceWith(path, expect.anything());
     await provider.recordRecentlyPlayed(true);
+    expect(fetcher).toHaveBeenCalledTimes(2);
     expect(save).toHaveBeenCalledTimes(1);
   });
 

@@ -110,9 +110,11 @@ describe('GitHub Pages mode', () => {
       played_at: '2026-01-01T00:00:00.000Z',
       track: { type: 'track', id: 't', uri: 'spotify:track:t' },
     };
+    const nextPlay = { ...play, played_at: '2026-01-01T00:04:00.000Z' };
     fetcher
       .mockResolvedValueOnce(Response.json({ id: 'local-account' }))
       .mockResolvedValueOnce(Response.json({ items: [play] }))
+      .mockResolvedValueOnce(Response.json({ items: [nextPlay, play] }))
       .mockResolvedValueOnce(Response.json({ total: 0 }))
       .mockResolvedValueOnce(Response.json({ items: [], next: null }))
       .mockResolvedValueOnce(Response.json({ total: 0, items: [], next: null }))
@@ -127,10 +129,14 @@ describe('GitHub Pages mode', () => {
     await updateSpotifyLists(session, [list]);
     await expect(syncSpotifyLists(session, true)).resolves.toMatchObject({
       smartPlaylists: [{ targetId: 'target', trackCount: 0 }], log: [{ kind: 'created' }], lastRun: expect.any(String),
+      playCounts: { 'spotify:track:t': 2 },
     });
     expect(JSON.parse(localStorage.getItem('ssp.data.spotify.local-account')!)).toMatchObject({
       smartPlaylists: [{ targetId: 'target' }],
-      playHistory: { counts: { 'spotify:track:t': 1 }, seen: [`${play.played_at}|spotify:track:t`] },
+      playHistory: {
+        counts: { 'spotify:track:t': 2 },
+        seen: [`${nextPlay.played_at}|spotify:track:t`, `${play.played_at}|spotify:track:t`],
+      },
     });
     await expect(getSpotifyState(session)).resolves.toMatchObject({ user: { id: 'local-account' }, canImport: false });
     await expect(updateSpotifyLists(session, [{ ...list, targetId: null }])).resolves.toMatchObject({
