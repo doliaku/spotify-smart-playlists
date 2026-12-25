@@ -15,6 +15,7 @@ it('gives a new playlist a neutral preview and explains what is required to save
     <RuleBuilder
       sources={[{ id: LIKED_ID, name: 'Canciones que te gustan', total: 18 }]}
       provider={createDemoProvider(() => library, noop)}
+      revision={0}
       withPopularity
       onSave={noop}
       onCancel={noop}
@@ -74,8 +75,25 @@ describe('demo add-track default', () => {
   });
 
   it('falls back when the source has no qualifying tracks and when the source is unknown', () => {
-    expect(suggest('demo-ruta')).toContain('No cumple las reglas de ninguna playlist inteligente de esta lista.');
+    expect(suggest('demo-ruta')).toContain('No entrará en ninguna playlist inteligente de esta lista.');
     expect(suggest('missing')).toContain('Entrará en: Soda Stereo de los 80');
+  });
+
+  it('skips a raw match outside the cap when suggesting a track for the preferred list', () => {
+    const [list] = smartPlaylists;
+    const outside = library.catalog.find((t) => t.title === 'Trátame suavemente')!;
+    const inside = library.catalog.find((t) => t.title === 'Cuando pase el temblor')!;
+    const html = renderToStaticMarkup(
+      <AddTrackModal
+        library={{ ...library, catalog: [outside, ...library.catalog.filter((t) => t.id !== outside.id)] }}
+        smart={[{ ...list, rules: list.rules.slice(0, 1), sort: 'title', limit: 1 }]}
+        preferredSmartId={list.id}
+        onAdd={noop}
+        onClose={noop}
+      />,
+    );
+    expect(html).toContain(`<option value="${inside.id}" selected="">`);
+    expect(html).toContain(`Entrará en: ${list.name}`);
   });
 
   it('defaults to manual entry when there are no available catalog tracks', () => {

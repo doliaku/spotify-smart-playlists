@@ -1,6 +1,5 @@
 import { useState } from 'react';
-import type { DemoLibrary } from '../lib/demo';
-import { evaluate } from '../lib/rules';
+import { previewDemoTrack, type DemoLibrary } from '../lib/demo';
 import type { SmartPlaylist, Track } from '../lib/types';
 import { Modal } from './Modal';
 
@@ -27,11 +26,11 @@ export function AddTrackModal({ library, smart, initialPlaylistId, preferredSmar
     .sort((a, b) => a.artists[0].localeCompare(b.artists[0], 'es'));
   const smartForSource = smart.filter((s) => s.sourceId === playlistId);
   const preferred = smartForSource.find((s) => s.id === preferredSmartId);
-  const matches = (track: Track, list: SmartPlaylist) => evaluate([track], { ...list, limit: null }).length > 0;
+  const destinations = (track: Track, lists: SmartPlaylist[]) => (lists.length ? previewDemoTrack(library, playlistId, track, lists) : []);
   const selected =
     choice ||
-    (preferred && available.find((t) => matches(t, preferred)))?.id ||
-    available.find((t) => smartForSource.some((s) => matches(t, s)))?.id ||
+    (preferred && available.find((t) => destinations(t, [preferred]).length > 0))?.id ||
+    available.find((t) => destinations(t, smartForSource).length > 0)?.id ||
     available[0]?.id ||
     CUSTOM;
 
@@ -51,7 +50,7 @@ export function AddTrackModal({ library, smart, initialPlaylistId, preferredSmar
     };
   };
   const track = selected === CUSTOM ? custom() : library.catalog.find((t) => t.id === selected)!;
-  const matching = track ? smartForSource.filter((s) => matches(track, s)) : [];
+  const matching = track ? destinations(track, smartForSource) : [];
   const fields = [
     ['title', 'Título'],
     ['artist', 'Artista / Banda'],
@@ -102,7 +101,7 @@ export function AddTrackModal({ library, smart, initialPlaylistId, preferredSmar
             ? 'Completa título, artista, año y duración.'
             : matching.length
               ? `Entrará en: ${matching.map((s) => s.name).join(', ')}`
-              : 'No cumple las reglas de ninguna playlist inteligente de esta lista.'}
+              : 'No entrará en ninguna playlist inteligente de esta lista.'}
         </p>
         <button className="btn-primary" disabled={!track}>
           Agregar

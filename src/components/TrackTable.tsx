@@ -5,7 +5,12 @@ const clock = (ms: number) => {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 };
 
-export function TrackTable({ tracks, withPopularity, emptyMessage = 'Sin temas.' }: { tracks: Track[]; withPopularity: boolean; emptyMessage?: string }) {
+export function TrackTable({ tracks, withPopularity, emptyMessage = 'Sin temas.', onRemoveTrack }: {
+  tracks: Track[];
+  withPopularity: boolean;
+  emptyMessage?: string;
+  onRemoveTrack?: (track: Track) => void;
+}) {
   if (tracks.length === 0) {
     return <p className="rounded-md border border-dashed border-line p-6 text-center text-sm text-neutral-500">{emptyMessage}</p>;
   }
@@ -19,6 +24,7 @@ export function TrackTable({ tracks, withPopularity, emptyMessage = 'Sin temas.'
                 {h}
               </th>
             ))}
+            {onRemoveTrack && <th scope="col" className="px-3 py-2 text-right font-semibold">Acciones</th>}
           </tr>
         </thead>
         <tbody>
@@ -31,6 +37,13 @@ export function TrackTable({ tracks, withPopularity, emptyMessage = 'Sin temas.'
               <td className="px-3 py-1.5">{t.year ?? '—'}</td>
               <td className="px-3 py-1.5">{clock(t.durationMs)}</td>
               {withPopularity && <td className="px-3 py-1.5">{t.popularity ?? '—'}</td>}
+              {onRemoveTrack && (
+                <td className="px-3 py-1.5 text-right">
+                  <button type="button" className="btn" aria-label={`Quitar de la lista: ${t.title}`} onClick={() => onRemoveTrack(t)}>
+                    Quitar
+                  </button>
+                </td>
+              )}
             </tr>
           ))}
         </tbody>
