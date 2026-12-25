@@ -50,4 +50,13 @@ describe('token refresh', () => {
     await refresh.token;
     expect(getTokens()?.refreshToken).toBe('refresh-b');
   });
+
+  it('refuses to hand a session the token of another account', async () => {
+    localStorage.setItem(
+      'ssp.tokens',
+      JSON.stringify({ clientId: 'c', accessToken: 'other', refreshToken: 'r', expiresAt: Date.now() + 3_600_000, session: 's2' }),
+    );
+    await expect(getAccessToken(false, 's1')).rejects.toThrow('cambió');
+    expect(await getAccessToken(false, 's2')).toBe('other');
+  });
 });

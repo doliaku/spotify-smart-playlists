@@ -14,6 +14,8 @@ interface Tokens {
   accessToken: string;
   refreshToken: string;
   expiresAt: number;
+  /** Identifies one sign-in; kept across refreshes. */
+  session?: string;
 }
 
 export const redirectUri = () => `${window.location.origin}/callback`;
@@ -26,6 +28,8 @@ const randomString = () => base64Url(crypto.getRandomValues(new Uint8Array(48)))
 export function getTokens(): Tokens | null {
   return JSON.parse(localStorage.getItem(TOKENS_KEY) ?? 'null');
 }
+
+export const getSession = () => getTokens()?.session ?? '';
 
 export const logout = () => localStorage.removeItem(TOKENS_KEY);
 
@@ -49,7 +53,12 @@ export async function startLogin(clientId: string) {
   window.location.assign(`https://accounts.spotify.com/authorize?${params}`);
 }
 
-async function requestTokens(clientId: string, body: Record<string, string>, previousRefresh = '') {
+async function requestTokens(
+  clientId: string,
+  body: Record<string, string>,
+  previousRefresh = '',
+  session: string = crypto.randomUUID(),
+) {
   // False once the user disconnects or reconnects while a refresh is in flight.
   const superseded = () => previousRefresh !== '' && getTokens()?.refreshToken !== previousRefresh;
   const response = await fetch('https://accounts.spotify.com/api/token', {
@@ -72,6 +81,7 @@ async function requestTokens(clientId: string, body: Record<string, string>, pre
     accessToken: data.access_token,
     refreshToken: data.refresh_token ?? previousRefresh,
     expiresAt: Date.now() + data.expires_in * 1000,
+    session,
   };
   localStorage.setItem(TOKENS_KEY, JSON.stringify(tokens));
   return tokens;
@@ -96,20 +106,28 @@ export async function completeLogin(search: string) {
 
 let refreshing: { token: string; request: Promise<Tokens> } | null = null;
 
-export async function getAccessToken(forceRefresh = false): Promise<string> {
+/** Fails instead of handing out the token of a different sign-in than the caller started with. */
+export async function getAccessToken(forceRefresh = false, session = getSession()): Promise<string> {
+  const assertSameSession = (current: Tokens) => {
+    if ((current.session ?? '') !== session) throw new Error('La cuenta de Spotify cambió en otra pestaña.');
+  };
   // Another tab may refresh (and rotate the refresh token), so always re-read storage.
   const tokens = getTokens();
   if (!tokens) throw new Error('Sesión de Spotify cerrada. Vuelve a conectar.');
+  assertSameSession(tokens);
   if (!forceRefresh && tokens.expiresAt > Date.now() + 60_000) return tokens.accessToken;
   if (refreshing?.token !== tokens.refreshToken) {
     const request = requestTokens(
       tokens.clientId,
       { grant_type: 'refresh_token', refresh_token: tokens.refreshToken },
       tokens.refreshToken,
+      session,
     ).finally(() => {
       if (refreshing?.request === request) refreshing = null;
     });
     refreshing = { token: tokens.refreshToken, request };
   }
-  return (await refreshing.request).accessToken;
+  const refreshed = await refreshing.request;
+  assertSameSession(refreshed);
+  return refreshed.accessToken;
 }
