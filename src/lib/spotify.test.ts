@@ -69,6 +69,11 @@ describe('Spotify provider', () => {
     ]);
   });
 
+  it('keeps the date each entry was added', async () => {
+    const { provider } = fake(() => ({ items: [{ added_at: '2026-01-02T03:04:05Z', item: raw('a') }], next: null }));
+    expect((await provider.getTracks('p1'))[0].addedAt).toBe('2026-01-02T03:04:05Z');
+  });
+
   it('creates private playlists on /me/playlists', async () => {
     const { calls, provider } = fake(() => ({ id: 'n', name: 'x' }));
     await provider.createPlaylist('x');

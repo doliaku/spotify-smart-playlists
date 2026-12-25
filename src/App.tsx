@@ -184,7 +184,7 @@ export default function App({ loginError }: { loginError: string }) {
         ? d.smartPlaylists.map((s) =>
             // Sync fields may have changed while the editor was open.
             s.id === list.id
-              ? { ...s, name: list.name, sourceId: list.sourceId, match: list.match, rules: list.rules, sort: list.sort, limit: list.limit, error: undefined }
+              ? { ...s, name: list.name, sourceId: list.sourceId, match: list.match, rules: list.rules, sort: list.sort, limit: list.limit, limitUnit: list.limitUnit, error: undefined }
               : s,
           )
         : [...d.smartPlaylists, list],
@@ -355,7 +355,7 @@ export default function App({ loginError }: { loginError: string }) {
                 </div>
               )}
               {shown && shown.id === shownId ? (
-                <TrackTable tracks={shown.tracks} withPopularity={mode === 'demo'} />
+                <TrackTable tracks={shown.tracks} withPopularity={mode === 'demo'} withAdded={!selected} />
               ) : (
                 <p className="text-sm text-neutral-500">{selected?.error ? '' : 'Cargando temas…'}</p>
               )}
