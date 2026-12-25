@@ -211,6 +211,7 @@ export function RuleBuilder({ initial, sources, provider, paused, onLoadError, r
       {(source || !hasRuleValue) && (
         <TrackTable
           tracks={preview}
+          provider={provider}
           withPopularity={withPopularity}
           withAdded
           emptyMessage={hasRuleValue ? undefined : 'Escribe un valor en las reglas para ver los temas que coinciden.'}

@@ -41,6 +41,23 @@ describe('createGenreLookup', () => {
     expect(calls).toHaveLength(3);
   });
 
+  it('answers known artists without waiting for a slow lookup, most voted genre first', async () => {
+    let release!: () => void;
+    const stuck = new Promise<void>((resolve) => { release = resolve; });
+    const fetcher = vi.fn(async (input: string) => {
+      const url = new URL(input);
+      if (url.search.includes('slow')) await stuck;
+      if (url.pathname === '/ws/2/url') return Response.json(link(url.search.includes('slow') ? 'slow' : 'a', 'm1'));
+      return Response.json({ artists: [{ id: 'm1', name: 'X', tags: [{ name: 'rock', count: 2 }, { name: 'metal', count: 9 }] }] });
+    });
+    const lookup = createGenreLookup(fetcher as unknown as typeof fetch, 0);
+    await lookup(new Map([['a', 'X']]));
+    const slow = lookup(new Map([['slow', 'S']]));
+    expect(await lookup(new Map([['a', 'X']]))).toEqual(new Map([['a', ['metal', 'rock']]]));
+    release();
+    await slow;
+  });
+
   it('accepts the answer for a single resource and an unknown one', async () => {
     const one = fake((url) =>
       url.pathname === '/ws/2/url' ? link('a', 'm1') : { artists: [{ id: 'm1', name: 'X', tags: [{ name: 'rock', count: 2 }] }] });
