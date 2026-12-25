@@ -1,0 +1,248 @@
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { AddressInfo } from 'node:net';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createServer } from './index.js';
+
+const rule = { id: 'r1', field: 'artist', op: 'is', value: 'Matching Band' };
+const list = { id: 'smart', name: 'Smart list', sourceId: 'source', match: 'all', sort: 'source', limit: null, rules: [rule] };
+const tokens = (expiresAt = Date.now() + 3_600_000) => ({ clientId: 'client', accessToken: 'first', refreshToken: 'initial-refresh', expiresAt });
+const json = (data: unknown, status = 200) => Response.json(data, { status });
+
+function spotifyMock() {
+  let source = ['old', 'kept'];
+  let sourceVersion = 1;
+  let targetVersion = 1;
+  const mock = {
+    targets: new Map<string, { name: string; tracks: string[] }>(),
+    refreshes: [] as string[],
+    calls: 0,
+    blocked: false,
+    rejectAccess: false,
+    revoke: false,
+    setSource(tracks: string[]) {
+      source = tracks;
+      sourceVersion++;
+    },
+    fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? 'GET';
+      mock.calls++;
+      if (url.hostname === 'accounts.spotify.com' && url.pathname === '/api/token') {
+        mock.refreshes.push((init?.body as URLSearchParams).get('refresh_token')!);
+        if (mock.revoke) return json({ error: 'invalid_grant' }, 400);
+        const version = mock.refreshes.length;
+        return json({ access_token: `access-${version}`, refresh_token: `refresh-${version}`, expires_in: 3600 });
+      }
+      if (mock.rejectAccess && new Headers(init?.headers).get('Authorization') === 'Bearer first') {
+        return json({ error: { message: 'Expired' } }, 401);
+      }
+      if (url.pathname === '/v1/me') return json({ id: 'lucas', display_name: 'Lucas' });
+      if (url.pathname === '/v1/me/tracks') return json({ total: 0, items: [], next: null });
+      if (url.pathname === '/v1/me/playlists' && method === 'GET') {
+        if (mock.blocked) return json({ error: { message: 'Unavailable' } }, 503);
+        return json({
+          items: [
+            { id: 'source', name: 'Source', snapshot_id: `source-${sourceVersion}`, items: { total: source.length } },
+            ...[...mock.targets].map(([id, target]) => ({
+              id, name: target.name, snapshot_id: `target-${targetVersion}`, items: { total: target.tracks.length },
+            })),
+          ],
+          next: null,
+        });
+      }
+      if (url.pathname === '/v1/me/playlists' && method === 'POST') {
+        const { name } = JSON.parse(String(init?.body));
+        const id = `target-${mock.targets.size + 1}`;
+        mock.targets.set(id, { name, tracks: [] });
+        return json({ id, name }, 201);
+      }
+      const [, id] = /^\/v1\/playlists\/([\w-]+)\/items$/.exec(url.pathname) ?? [];
+      const target = mock.targets.get(id);
+      if (id && method === 'GET') {
+        const uris = id === 'source' ? source.map((track) => `spotify:track:${track}`) : target?.tracks ?? [];
+        return json({ items: uris.map((uri) => {
+          const track = uri.split(':').at(-1)!;
+          return {
+            item: { id: track, uri, name: track, type: 'track', artists: [{ name: track === 'other' ? 'Other Band' : 'Matching Band' }] },
+          };
+        }), next: null });
+      }
+      if (target && ['PUT', 'POST', 'DELETE'].includes(method)) {
+        const { uris, items } = JSON.parse(String(init?.body));
+        if (method === 'DELETE') target.tracks = target.tracks.filter((uri) => !items.some((entry: { uri: string }) => entry.uri === uri));
+        else target.tracks = method === 'POST' ? [...target.tracks, ...uris] : uris;
+        return json({ snapshot_id: `target-${++targetVersion}` });
+      }
+      if (url.pathname === '/v1/playlists/target-1' && method === 'PUT') {
+        mock.targets.get('target-1')!.name = JSON.parse(String(init?.body)).name;
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Unexpected Spotify request: ${method} ${url}`);
+    },
+  };
+  return mock;
+}
+
+describe('server-only Spotify sync', () => {
+  const interval = 50;
+  let dataDir: string;
+  let sessionKey: string;
+  let base: string;
+  let spotify: ReturnType<typeof spotifyMock>;
+  let close: (() => Promise<void>) | undefined;
+  const file = () => path.join(dataDir, 'state.json');
+  const saved = () => JSON.parse(readFileSync(file(), 'utf8'))[0];
+  const targetTracks = () => spotify.targets.get('target-1')?.tracks;
+
+  async function listen(startScheduler = true) {
+    const { app, stop } = createServer({ dataDir, syncIntervalMs: interval, fetcher: spotify.fetch, startScheduler });
+    const listener = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => listener.once('listening', resolve));
+    base = `http://127.0.0.1:${(listener.address() as AddressInfo).port}/api`;
+    close = async () => {
+      await stop();
+      await new Promise<void>((resolve, reject) => listener.close((error?: Error) => error ? reject(error) : resolve()));
+      close = undefined;
+    };
+  }
+
+  function api(route: string, method = 'GET', body?: unknown, key = sessionKey) {
+    return fetch(`${base}/${route}`, {
+      method,
+      headers: {
+        ...(key ? { Authorization: `Bearer ${key}` } : {}),
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  }
+
+  async function connect(expiresAt?: number) {
+    const result = await api('auth/session', 'POST', tokens(expiresAt));
+    expect(result.status).toBe(200);
+    const session = await result.json();
+    expect(session).toMatchObject({ connected: true, user: { id: 'lucas', name: 'Lucas' } });
+    expect(session).not.toHaveProperty('tokens');
+    sessionKey = session.sessionKey;
+  }
+
+  beforeEach(() => {
+    dataDir = mkdtempSync(path.join(tmpdir(), 'smart-playlists-'));
+    spotify = spotifyMock();
+    sessionKey = '';
+  });
+
+  afterEach(async () => {
+    await close?.();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it('creates and updates a target on scheduled ticks with no browser, then resumes after restart', async () => {
+    await listen();
+    expect(await (await api('health')).json()).toEqual({ ok: true, scheduler: { running: true, intervalMs: interval }, accounts: 0 });
+    await connect();
+    spotify.blocked = true;
+    expect((await api('smart-playlists', 'PUT', { smartPlaylists: [list] })).status).toBe(200);
+    expect(await (await api('sync', 'POST')).json()).toMatchObject({ lastError: expect.stringContaining('503') });
+    expect(spotify.targets.size).toBe(0);
+    spotify.blocked = false;
+
+    await vi.waitFor(() => {
+      expect(targetTracks()).toEqual(['spotify:track:old', 'spotify:track:kept']);
+      expect(saved().log[0].kind).toBe('created');
+    });
+    spotify.setSource(['kept', 'added', 'other']);
+    await vi.waitFor(() => {
+      expect(targetTracks()).toEqual(['spotify:track:kept', 'spotify:track:added']);
+      expect(saved().log[0]).toMatchObject({ kind: 'updated', message: '+1 agregados, −1 quitados' });
+    });
+    expect(saved()).toMatchObject({
+      lastRun: expect.any(String),
+      tokens: { refreshToken: 'initial-refresh' },
+      smartPlaylists: [{ targetId: 'target-1', trackCount: 2, lastSync: expect.any(String) }],
+    });
+    expect(saved().sessionHash).not.toBe(sessionKey);
+    expect(statSync(file()).mode & 0o777).toBe(0o600);
+    expect((await api('state')).headers.get('Cache-Control')).toBe('no-store');
+    await close?.();
+
+    spotify.setSource([]);
+    await listen();
+    await vi.waitFor(() => {
+      expect(targetTracks()).toEqual([]);
+      expect(saved().smartPlaylists[0]).toMatchObject({ targetId: 'target-1', trackCount: 0 });
+    });
+    expect(spotify.targets.size).toBe(1);
+    expect(await (await api('state')).json()).toMatchObject({ connected: true, smartPlaylists: [{ targetId: 'target-1' }] });
+  });
+
+  it('refreshes near expiry and on concurrent Spotify 401s, and persists token rotation', async () => {
+    await listen(false);
+    await connect(Date.now() + 30_000);
+    expect(await (await api('auth/token')).json()).toMatchObject({ accessToken: 'access-1' });
+    expect(saved().tokens.refreshToken).toBe('refresh-1');
+    expect(spotify.refreshes).toEqual(['initial-refresh']);
+
+    await connect();
+    spotify.rejectAccess = true;
+    expect((await api('smart-playlists', 'PUT', { smartPlaylists: [list] })).status).toBe(200);
+    await Promise.all([api('sync', 'POST', { force: true }), api('sync', 'POST')]);
+    expect(spotify.refreshes).toEqual(['initial-refresh', 'initial-refresh']);
+    expect(saved().tokens.refreshToken).toBe('refresh-2');
+    expect(spotify.targets.size).toBe(1);
+    expect(await (await api('auth/token?force=1')).json()).toMatchObject({ accessToken: 'access-3' });
+    expect(spotify.refreshes.at(-1)).toBe('refresh-2');
+  });
+
+  it('records invalid_grant and does not continue syncing after logout', async () => {
+    await listen();
+    await connect();
+    expect((await api('smart-playlists', 'PUT', { smartPlaylists: [list] })).status).toBe(200);
+    expect((await api('sync', 'POST')).status).toBe(200);
+    spotify.revoke = true;
+    expect((await api('auth/token?force=1')).status).toBe(401);
+    expect(await (await api('state')).json()).toMatchObject({
+      connected: false,
+      lastError: expect.stringContaining('Vuelve a conectar'),
+      log: [expect.objectContaining({ kind: 'error' }), expect.objectContaining({ kind: 'created' })],
+    });
+    expect(saved()).not.toHaveProperty('tokens');
+
+    spotify.revoke = false;
+    await connect();
+    expect((await api('auth/session', 'DELETE')).status).toBe(204);
+    expect((await api('state')).status).toBe(401);
+    expect(saved()).not.toHaveProperty('tokens');
+    const calls = spotify.calls;
+    spotify.setSource(['added']);
+    await new Promise((resolve) => setTimeout(resolve, interval * 3));
+    expect(spotify.calls).toBe(calls);
+    expect(targetTracks()).toEqual(['spotify:track:old', 'spotify:track:kept']);
+  });
+
+  it('requires the session key, validates definitions, and preserves managed data unless recreating', async () => {
+    await listen(false);
+    expect((await api('auth/session', 'POST', {})).status).toBe(400);
+    await connect();
+    for (const [route, method] of [['state', 'GET'], ['auth/token', 'GET'], ['smart-playlists', 'PUT'], ['sync', 'POST'], ['auth/session', 'DELETE']]) {
+      expect((await api(`${route}?userId=lucas`, method, undefined, '')).status).toBe(401);
+      expect((await api(`${route}?userId=another`, method)).status).toBe(401);
+    }
+    expect((await api('smart-playlists', 'PUT', { smartPlaylists: [null] })).status).toBe(400);
+    expect(await (await api('sync', 'POST')).json()).toMatchObject({ smartPlaylists: [], lastRun: null });
+
+    expect((await api('smart-playlists', 'PUT', { smartPlaylists: [list] })).status).toBe(200);
+    await api('sync', 'POST');
+    expect((await api('smart-playlists', 'PUT', { smartPlaylists: [{ ...list, name: 'Renamed', targetId: 'ignored' }] })).status).toBe(200);
+    expect(await (await api('sync', 'POST')).json()).toMatchObject({
+      smartPlaylists: [{ targetId: 'target-1' }],
+    });
+    expect(spotify.targets.get('target-1')?.name).toBe('Renamed');
+    expect((await api('smart-playlists', 'PUT', { smartPlaylists: [{ ...list, targetId: null }] })).status).toBe(200);
+    expect(await (await api('sync', 'POST')).json()).toMatchObject({ smartPlaylists: [{ targetId: 'target-2' }] });
+    await api('smart-playlists', 'PUT', { smartPlaylists: [] });
+    expect(await (await api('smart-playlists', 'PUT', { smartPlaylists: [list], migrate: true })).json()).toMatchObject({ smartPlaylists: [] });
+  });
+});

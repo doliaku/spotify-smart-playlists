@@ -1,19 +1,108 @@
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { openStore } from './store.js';
+import { ApiError, createSyncService } from './sync-service.js';
 
 const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
-const app = express();
 
-app.get('/api/health', (_req, res) => res.json({ ok: true }));
-app.get('/api/config', (_req, res) => res.json({ spotifyClientId: process.env.SPOTIFY_CLIENT_ID ?? '' }));
-app.use('/api', (_req, res) => res.status(404).json({ error: 'not found' }));
+const text = (value) => typeof value === 'string' && value.trim().length > 0;
+const spotifyId = (value) => typeof value === 'string' && /^[\w-]+$/.test(value);
+const textFields = ['artist', 'title', 'album'];
+const numberFields = ['year', 'duration', 'popularity'];
+const isRule = (rule) => rule && text(rule.id) && typeof rule.value === 'string' &&
+  (rule.value2 === undefined || typeof rule.value2 === 'string') &&
+  (textFields.includes(rule.field) && ['contains', 'notContains', 'is', 'isNot', 'startsWith'].includes(rule.op) ||
+    numberFields.includes(rule.field) && ['equals', 'before', 'after', 'between'].includes(rule.op));
+const isList = (list) => list && text(list.id) && text(list.name) && spotifyId(list.sourceId) &&
+  ['all', 'any'].includes(list.match) && ['source', 'yearAsc', 'yearDesc', 'title', 'artist', 'popularity', 'duration'].includes(list.sort) &&
+  (list.limit === null || (Number.isInteger(list.limit) && list.limit > 0)) &&
+  (list.targetId == null || spotifyId(list.targetId)) &&
+  Array.isArray(list.rules) && list.rules.every(isRule);
 
-app.use(express.static(dist, { redirect: false }));
-app.use((req, res, next) => {
-  if (req.method !== 'GET') return next();
-  res.sendFile(path.join(dist, 'index.html'));
-});
+export function createServer({
+  dataDir,
+  syncIntervalMs = Number(process.env.SYNC_INTERVAL_MS ?? 60_000),
+  fetcher,
+  distDir = dist,
+  startScheduler = true,
+} = {}) {
+  if (!Number.isInteger(syncIntervalMs) || syncIntervalMs < 1 || syncIntervalMs > 2_147_483_647) {
+    throw new Error('SYNC_INTERVAL_MS must be an integer between 1 and 2147483647.');
+  }
+  const app = express();
+  const service = createSyncService({
+    store: openStore(dataDir),
+    fetcher,
+    intervalMs: syncIntervalMs,
+    startScheduler,
+  });
+  const accountFor = (req) => service.authorize(req.get('Authorization'), req.query.userId ?? req.body?.userId);
 
-const port = Number(process.env.PORT ?? 3000);
-app.listen(port, () => console.log(`Listening on http://127.0.0.1:${port}`));
+  app.use('/api', (_req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next();
+  }, express.json());
+  app.get('/api/health', (_req, res) => res.json({ ok: true, ...service.health() }));
+  app.get('/api/config', (_req, res) => res.json({ spotifyClientId: process.env.SPOTIFY_CLIENT_ID ?? '' }));
+  app.post('/api/auth/session', async (req, res) => {
+    const { clientId, accessToken, refreshToken, expiresAt } = req.body ?? {};
+    if (![clientId, accessToken, refreshToken].every(text) || !Number.isFinite(expiresAt)) {
+      throw new ApiError(400, 'La sesión de Spotify no es válida.');
+    }
+    res.json(await service.register({ clientId, accessToken, refreshToken, expiresAt }));
+  });
+  app.get('/api/auth/token', async (req, res) => {
+    const account = accountFor(req);
+    const { accessToken, expiresAt } = await service.getToken(account, req.query.force === '1');
+    res.json({ accessToken, expiresAt, user: account.user });
+  });
+  app.delete('/api/auth/session', async (req, res) => {
+    await service.remove(accountFor(req), req.get('Authorization'));
+    res.sendStatus(204);
+  });
+  app.get('/api/state', (req, res) => res.json(service.state(accountFor(req))));
+  app.put('/api/smart-playlists', async (req, res) => {
+    const account = accountFor(req);
+    const { smartPlaylists, migrate } = req.body ?? {};
+    if (!Array.isArray(smartPlaylists) || !smartPlaylists.every(isList) ||
+      new Set(smartPlaylists.map((list) => list.id)).size !== smartPlaylists.length) {
+      throw new ApiError(400, 'Las playlists inteligentes no son válidas.');
+    }
+    res.json(await service.update(account, smartPlaylists, migrate === true, req.get('Authorization')));
+  });
+  app.post('/api/sync', async (req, res) => {
+    const account = accountFor(req);
+    if (!account.tokens) throw new ApiError(401, account.lastError ?? 'Vuelve a conectar Spotify.');
+    await service.run(account, req.body?.force === true);
+    accountFor(req);
+    res.json(service.state(account));
+  });
+  app.use('/api', (_req, res) => res.status(404).json({ error: 'not found' }));
+
+  app.use(express.static(distDir, { redirect: false }));
+  app.use((req, res, next) => {
+    if (req.method !== 'GET') return next();
+    res.sendFile(path.resolve(distDir, 'index.html'));
+  });
+  app.use((error, _req, res, next) => {
+    if (res.headersSent) return next(error);
+    const status = error.status ?? 500;
+    res.status(status).json({
+      error: error instanceof ApiError ? error.message : status === 400 ? 'Solicitud no válida.' : 'Error del servidor.',
+    });
+  });
+  return { app, stop: service.stop };
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const { app, stop } = createServer();
+  const port = Number(process.env.PORT ?? 3000);
+  const server = app.listen(port, () => console.log(`Listening on http://127.0.0.1:${port}`));
+  const shutdown = () => {
+    server.close();
+    void stop();
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+}

@@ -1,0 +1,259 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createSpotifyProvider, SpotifyError } from '../src/lib/spotify';
+import { syncAll } from '../src/lib/sync';
+import { LIKED_ID } from '../src/lib/types';
+
+export class ApiError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const hash = (key) => createHash('sha256').update(key).digest('hex');
+const reconnect = 'Sesión de Spotify cerrada. Vuelve a conectar.';
+const expired = (tokens) => tokens.expiresAt <= Date.now() + 60_000;
+const managed = ['targetId', 'lastSync', 'trackCount', 'error'];
+
+export function createSyncService({ store, fetcher = fetch, intervalMs, startScheduler }) {
+  const { accounts, save } = store;
+  const locks = new Map();
+  const refreshing = new Map();
+  const providers = new Map();
+  const running = new Map();
+  const spotifyFetch = (url, init) => fetcher(url, { ...init, signal: AbortSignal.timeout(20_000) });
+
+  function exclusive(id, action) {
+    const task = (locks.get(id) ?? Promise.resolve()).catch(() => {}).then(action);
+    locks.set(id, task);
+    const release = () => {
+      if (locks.get(id) === task) locks.delete(id);
+    };
+    void task.then(release, release);
+    return task;
+  }
+
+  function log(account, entry) {
+    account.log = [{ ...entry, id: randomUUID(), at: new Date().toISOString() }, ...account.log].slice(0, 100);
+    save();
+  }
+
+  async function refresh(tokens) {
+    const response = await spotifyFetch('https://accounts.spotify.com/api/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        client_id: tokens.clientId,
+        refresh_token: tokens.refreshToken,
+      }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (data?.error === 'invalid_grant') throw new ApiError(401, reconnect);
+    if (!response.ok || !data?.access_token || !Number.isFinite(data.expires_in)) {
+      throw new ApiError(502, `Spotify no pudo renovar la sesión (${response.status}).`);
+    }
+    return {
+      ...tokens,
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token ?? tokens.refreshToken,
+      expiresAt: Date.now() + data.expires_in * 1_000,
+    };
+  }
+
+  async function getToken(account, force = false, rejectedToken) {
+    const id = account.user.id;
+    if (refreshing.has(id)) return refreshing.get(id);
+    const { tokens } = account;
+    if (!tokens) throw new ApiError(401, reconnect);
+    if (!expired(tokens) && (!force || (rejectedToken && rejectedToken !== tokens.accessToken))) return tokens;
+
+    const promise = (async () => {
+      try {
+        const next = await refresh(tokens);
+        const user = await createSpotifyProvider(async () => next.accessToken, spotifyFetch).getUser();
+        if (user.id !== id) throw new ApiError(401, reconnect);
+        if (account.tokens !== tokens) throw new ApiError(401, reconnect);
+        account.tokens = next;
+        save();
+        return next;
+      } catch (error) {
+        if (error.status === 401 && account.tokens === tokens) {
+          delete account.tokens;
+          providers.delete(id);
+          account.lastError = reconnect;
+          log(account, { playlistName: 'Spotify', kind: 'error', message: reconnect });
+        }
+        throw error;
+      } finally {
+        refreshing.delete(id);
+      }
+    })();
+    refreshing.set(id, promise);
+    return promise;
+  }
+
+  function providerFor(account) {
+    const id = account.user.id;
+    if (!providers.has(id)) {
+      const provider = createSpotifyProvider(
+        async (force, rejectedToken) => (await getToken(account, force, rejectedToken)).accessToken,
+        spotifyFetch,
+      );
+      const { getTracks } = provider;
+      provider.getTracks = (playlistId, force) => getTracks(playlistId, force || playlistId === LIKED_ID);
+      providers.set(id, provider);
+    }
+    return providers.get(id);
+  }
+
+  function state(account) {
+    return {
+      connected: Boolean(account.tokens),
+      user: account.user,
+      smartPlaylists: account.smartPlaylists,
+      log: account.log,
+      lastRun: account.lastRun ?? null,
+      lastError: account.lastError ?? null,
+      syncing: running.has(account.user.id),
+      intervalMs,
+    };
+  }
+
+  function run(account, force = false) {
+    const id = account.user.id;
+    const current = running.get(id);
+    if (current && (!force || current.force)) return current.promise;
+    const promise = exclusive(id, async () => {
+      if (!account.tokens || !account.smartPlaylists.length) return;
+      try {
+        await syncAll(providerFor(account), account.smartPlaylists, {
+          patch(listId, patch) {
+            Object.assign(account.smartPlaylists.find((list) => list.id === listId), patch);
+            save();
+          },
+          log: (entry) => log(account, entry),
+        }, force);
+        if (account.tokens) {
+          account.lastRun = new Date().toISOString();
+          delete account.lastError;
+          save();
+        }
+      } catch (error) {
+        const message = error instanceof ApiError || error instanceof SpotifyError
+          ? error.message
+          : 'No se pudo sincronizar con Spotify.';
+        if (account.lastError !== message) {
+          account.lastError = message;
+          log(account, { playlistName: 'Spotify', kind: 'error', message });
+        }
+      }
+    }).finally(() => {
+      if (running.get(id)?.promise === promise) running.delete(id);
+    });
+    running.set(id, { force, promise });
+    return promise;
+  }
+
+  function startRun(account) {
+    void run(account).catch(() => console.error('Unable to save Spotify sync state.'));
+  }
+
+  let stopped = false;
+  const timer = startScheduler ? setInterval(() => {
+    for (const account of accounts.values()) {
+      if (account.tokens && account.smartPlaylists.length && !locks.has(account.user.id)) startRun(account);
+    }
+  }, intervalMs) : null;
+  timer?.unref();
+
+  function authorize(authorization, userId) {
+    const key = /^Bearer ([\w-]{43})$/.exec(authorization ?? '')?.[1];
+    const digest = key && hash(key);
+    const account = digest && [...accounts.values()].find((entry) => entry.sessionHash === digest);
+    if (!account || (userId !== undefined && userId !== account.user.id)) throw new ApiError(401, reconnect);
+    return account;
+  }
+
+  return {
+    state,
+    run,
+    getToken,
+    authorize,
+    health: () => ({
+      scheduler: { running: timer !== null && !stopped, intervalMs },
+      accounts: [...accounts.values()].filter((account) => account.tokens).length,
+    }),
+    async stop() {
+      if (timer) clearInterval(timer);
+      stopped = true;
+      await Promise.allSettled([...locks.values(), ...refreshing.values()]);
+    },
+    async register(tokens) {
+      let verified = tokens;
+      let user;
+      let refreshed = false;
+      try {
+        user = await createSpotifyProvider(async (force) => {
+          if (!refreshed && (force || verified.expiresAt <= Date.now())) {
+            verified = await refresh(verified);
+            refreshed = true;
+          }
+          return verified.accessToken;
+        }, spotifyFetch).getUser();
+      } catch (error) {
+        if (error instanceof ApiError) throw error;
+        throw error.status === 401 ? new ApiError(401, reconnect) : new ApiError(502, 'No se pudo verificar la cuenta de Spotify.');
+      }
+      if (typeof user.id !== 'string' || !user.id) throw new ApiError(502, 'Spotify no devolvió una cuenta válida.');
+
+      const sessionKey = randomBytes(32).toString('base64url');
+      const account = await exclusive(user.id, async () => {
+        await refreshing.get(user.id)?.catch(() => {});
+        const current = accounts.get(user.id) ?? { smartPlaylists: [], log: [] };
+        Object.assign(current, { user, tokens: verified, sessionHash: hash(sessionKey) });
+        delete current.lastError;
+        accounts.set(user.id, current);
+        providers.delete(user.id);
+        save();
+        return current;
+      });
+      if (account.smartPlaylists.length) startRun(account);
+      return { ...state(account), sessionKey };
+    },
+    async remove(account, authorization) {
+      await exclusive(account.user.id, () => {
+        authorize(authorization, account.user.id);
+        delete account.tokens;
+        delete account.sessionHash;
+        providers.delete(account.user.id);
+        save();
+      });
+    },
+    async update(account, smartPlaylists, migrate, authorization) {
+      const changed = await exclusive(account.user.id, () => {
+        authorize(authorization, account.user.id);
+        if (!account.tokens) throw new ApiError(401, reconnect);
+        if (migrate && (account.configured || account.smartPlaylists.length)) return false;
+        const previous = new Map(account.smartPlaylists.map((list) => [list.id, list]));
+        account.smartPlaylists = smartPlaylists.map((input) => {
+          const list = { ...input };
+          const old = previous.get(input.id);
+          for (const field of managed) {
+            delete list[field];
+            if (old?.[field] !== undefined && input.targetId !== null) list[field] = old[field];
+          }
+          if (migrate && input.targetId) {
+            list.targetId = input.targetId;
+          }
+          return list;
+        });
+        account.configured = true;
+        save();
+        return true;
+      });
+      if (changed && account.smartPlaylists.length) startRun(account);
+      return state(account);
+    },
+  };
+}

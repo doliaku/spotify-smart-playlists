@@ -34,7 +34,7 @@ const chunks = <T>(items: T[], size = 100) =>
   Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size));
 
 export function createSpotifyProvider(
-  getToken: (forceRefresh?: boolean) => Promise<string>,
+  getToken: (forceRefresh?: boolean, rejectedToken?: string) => Promise<string>,
   fetcher: typeof fetch = (...args) => fetch(...args),
 ): MusicProvider & { getUser(): Promise<{ id: string; name: string }> } {
   // Keeps idle polling cheap: tracks are only downloaded again when the version key changes.
@@ -43,20 +43,21 @@ export function createSpotifyProvider(
   const others = new Map<string, number>();
   let blockedUntil = 0;
 
-  async function call(path: string, init: { method?: string; body?: unknown } = {}, retry = true): Promise<any> {
+  async function call(path: string, init: { method?: string; body?: unknown } = {}, rejectedToken?: string): Promise<any> {
     if (Date.now() < blockedUntil) {
       const seconds = Math.ceil((blockedUntil - Date.now()) / 1000);
       throw new SpotifyError(`Spotify pidió esperar ${seconds} s antes de reintentar.`, 429, seconds);
     }
+    const accessToken = await getToken(rejectedToken !== undefined, rejectedToken);
     const response = await fetcher(path.startsWith('http') ? path : `${API}${path}`, {
       method: init.method ?? 'GET',
       headers: {
-        Authorization: `Bearer ${await getToken(!retry)}`,
+        Authorization: `Bearer ${accessToken}`,
         ...(init.body ? { 'Content-Type': 'application/json' } : {}),
       },
       body: init.body ? JSON.stringify(init.body) : undefined,
     });
-    if (response.status === 401 && retry) return call(path, init, false);
+    if (response.status === 401 && rejectedToken === undefined) return call(path, init, accessToken);
     const text = await response.text();
     let data: any = null;
     try {
