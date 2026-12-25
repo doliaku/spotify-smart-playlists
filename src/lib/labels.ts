@@ -1,5 +1,5 @@
-import { isTextField } from './rules';
-import type { Criteria, Rule, SortKey } from './types';
+import { isRelativeDateOp, isTextField } from './rules';
+import type { Criteria, LimitUnit, Rule, RuleNode, SortKey } from './types';
 
 export const FIELD_LABELS: Record<Rule['field'], string> = {
   artist: 'Artista / Banda',
@@ -8,6 +8,7 @@ export const FIELD_LABELS: Record<Rule['field'], string> = {
   album: 'Álbum',
   popularity: 'Popularidad',
   duration: 'Duración',
+  added: 'Fecha agregado',
 };
 
 export const TEXT_OPS = {
@@ -16,37 +17,60 @@ export const TEXT_OPS = {
   contains: 'contiene',
   notContains: 'no contiene',
   startsWith: 'empieza con',
+  endsWith: 'termina con',
 } as const;
 
 export const NUMBER_OPS = {
   equals: 'es igual a',
+  isNot: 'no es igual a',
   before: 'es menor que',
   after: 'es mayor que',
   between: 'está entre',
 } as const;
 
-const YEAR_OPS = { ...NUMBER_OPS, equals: 'es', before: 'es antes de', after: 'es después de' };
+const YEAR_OPS = { ...NUMBER_OPS, equals: 'es', isNot: 'no es', before: 'es antes de', after: 'es después de' };
+
+const DATE_OPS = { inLast: 'en los últimos', notInLast: 'no en los últimos', ...YEAR_OPS };
+
+export const DATE_UNITS = { days: 'días', weeks: 'semanas', months: 'meses' } as const;
+
+export const LIMIT_UNITS: Record<LimitUnit, string> = { tracks: 'temas', minutes: 'minutos', hours: 'horas' };
 
 export const opsFor = (field: Rule['field']): Record<string, string> =>
-  isTextField(field) ? TEXT_OPS : field === 'year' ? YEAR_OPS : NUMBER_OPS;
+  isTextField(field) ? TEXT_OPS : field === 'year' ? YEAR_OPS : field === 'added' ? DATE_OPS : NUMBER_OPS;
 
 export const SORT_LABELS: Record<SortKey, string> = {
   source: 'Orden de la lista origen',
   yearAsc: 'Año (más antiguos primero)',
   yearDesc: 'Año (más nuevos primero)',
+  addedDesc: 'Agregados más recientemente',
+  addedAsc: 'Agregados hace más tiempo',
   title: 'Título',
   artist: 'Artista',
+  album: 'Álbum',
   popularity: 'Popularidad',
-  duration: 'Duración',
+  duration: 'Duración (más cortos primero)',
+  durationDesc: 'Duración (más largos primero)',
+  random: 'Al azar',
 };
 
-export function describeCriteria({ match, rules, sort, limit }: Criteria): string {
-  const text = rules
-    .map((r) => {
-      const value = r.op === 'between' ? `${r.value} y ${r.value2}` : r.value;
-      return `${FIELD_LABELS[r.field]} ${opsFor(r.field)[r.op]} ${value}`;
-    })
-    .join(match === 'all' ? ' y ' : ' o ');
-  const extras = [sort !== 'source' && `orden: ${SORT_LABELS[sort]}`, limit && `máx. ${limit} temas`].filter(Boolean);
-  return [text, ...extras].join(' · ');
+function describeRule(r: RuleNode): string {
+  if ('rules' in r) return `(${describeRules(r.match, r.rules)})`;
+  const value = isRelativeDateOp(r.op)
+    ? `${r.value} ${DATE_UNITS[(r.value2 || 'days') as keyof typeof DATE_UNITS]}`
+    : r.op === 'between'
+      ? `${r.value} y ${r.value2}`
+      : r.value;
+  return `${FIELD_LABELS[r.field]} ${opsFor(r.field)[r.op]} ${value}`;
+}
+
+const describeRules = (match: Criteria['match'], rules: RuleNode[]) =>
+  rules.map(describeRule).join(match === 'all' ? ' y ' : ' o ');
+
+export function describeCriteria({ match, rules, sort, limit, limitUnit = 'tracks' }: Criteria): string {
+  const extras = [
+    sort !== 'source' && `orden: ${SORT_LABELS[sort]}`,
+    limit && `máx. ${limit} ${LIMIT_UNITS[limitUnit]}`,
+  ].filter(Boolean);
+  return [describeRules(match, rules), ...extras].join(' · ');
 }

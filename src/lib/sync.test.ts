@@ -79,3 +79,15 @@ describe('syncAll', () => {
     expect(library().playlists).toHaveLength(count);
   });
 });
+
+describe('demo library', () => {
+  it('dates additions so date rules pick up only what is new', async () => {
+    const { lists, run, titles, add } = setup();
+    lists[0].rules = [{ id: 'r', field: 'added', op: 'inLast', value: '1', value2: 'days' }];
+    await run();
+    expect(await titles(lists[0])).toEqual([]);
+    add(LIKED_ID, 'Money');
+    await run();
+    expect(await titles(lists[0])).toEqual(['Money']);
+  });
+});

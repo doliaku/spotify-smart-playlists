@@ -90,7 +90,10 @@ export function createSpotifyProvider(
   }
 
   const parse = (items: any[]) =>
-    items.map((entry) => toTrack(entry?.item ?? entry?.track)).filter((t): t is Track => t !== null);
+    items.flatMap((entry) => {
+      const track = toTrack(entry?.item ?? entry?.track);
+      return track ? [{ ...track, addedAt: entry.added_at ?? null }] : [];
+    });
 
   return {
     async getUser() {

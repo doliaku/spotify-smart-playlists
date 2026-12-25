@@ -5,7 +5,13 @@ const clock = (ms: number) => {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 };
 
-export function TrackTable({ tracks, withPopularity }: { tracks: Track[]; withPopularity: boolean }) {
+interface Props {
+  tracks: Track[];
+  withPopularity: boolean;
+  withAdded?: boolean;
+}
+
+export function TrackTable({ tracks, withPopularity, withAdded }: Props) {
   if (tracks.length === 0) {
     return <p className="rounded-md border border-dashed border-line p-6 text-center text-sm text-neutral-500">Sin temas.</p>;
   }
@@ -14,7 +20,7 @@ export function TrackTable({ tracks, withPopularity }: { tracks: Track[]; withPo
       <table className="w-full text-left text-sm">
         <thead className="bg-raised text-xs uppercase text-neutral-400">
           <tr>
-            {['#', 'Título', 'Artista', 'Álbum', 'Año', 'Duración', ...(withPopularity ? ['Popularidad'] : [])].map((h) => (
+            {['#', 'Título', 'Artista', 'Álbum', 'Año', 'Duración', ...(withPopularity ? ['Popularidad'] : []), ...(withAdded ? ['Agregado'] : [])].map((h) => (
               <th key={h} className="px-3 py-2 font-semibold">
                 {h}
               </th>
@@ -31,6 +37,7 @@ export function TrackTable({ tracks, withPopularity }: { tracks: Track[]; withPo
               <td className="px-3 py-1.5">{t.year ?? '—'}</td>
               <td className="px-3 py-1.5">{clock(t.durationMs)}</td>
               {withPopularity && <td className="px-3 py-1.5">{t.popularity ?? '—'}</td>}
+              {withAdded && <td className="px-3 py-1.5">{t.addedAt ? new Date(t.addedAt).toLocaleDateString('es') : '—'}</td>}
             </tr>
           ))}
         </tbody>

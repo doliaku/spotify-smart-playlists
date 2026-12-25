@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { DemoLibrary } from '../lib/demo';
+import { addToDemoPlaylist, demoTracks, type DemoLibrary } from '../lib/demo';
 import { evaluate } from '../lib/rules';
 import type { SmartPlaylist, Track } from '../lib/types';
 import { Modal } from './Modal';
@@ -42,9 +42,18 @@ export function AddTrackModal({ library, smart, initialPlaylistId, onAdd, onClos
     };
   };
   const track = selected === CUSTOM ? custom() : library.catalog.find((t) => t.id === selected)!;
-  const matching = track
-    ? smart.filter((s) => s.sourceId === playlistId && evaluate([track], { ...s, limit: null }).length > 0)
-    : [];
+  const nextSource = track ? demoTracks(addToDemoPlaylist(library, playlistId, track), playlistId) : [];
+  const holds = (tracks: Track[]) => tracks.some((t) => t.uri === track?.uri);
+  const matching = smart.filter((s) => s.sourceId === playlistId && holds(evaluate(nextSource, { ...s, limit: null })));
+  const entering = matching.filter((s) => holds(evaluate(nextSource, s)));
+  const cut = matching.filter((s) => !entering.includes(s));
+  const names = (lists: SmartPlaylist[]) => lists.map((s) => s.name).join(', ');
+  const verdict = [
+    entering.length && `Entrará en: ${names(entering)}`,
+    cut.length && `Cumple las reglas, pero queda fuera por el límite de: ${names(cut)}`,
+  ]
+    .filter(Boolean)
+    .join('. ');
   const fields = [
     ['title', 'Título'],
     ['artist', 'Artista / Banda'],
@@ -93,9 +102,7 @@ export function AddTrackModal({ library, smart, initialPlaylistId, onAdd, onClos
         <p className="text-sm text-neutral-400" role="status">
           {!track
             ? 'Completa título, artista, año y duración.'
-            : matching.length
-              ? `Entrará en: ${matching.map((s) => s.name).join(', ')}`
-              : 'No cumple las reglas de ninguna playlist inteligente de esta lista.'}
+            : verdict || 'No cumple las reglas de ninguna playlist inteligente de esta lista.'}
         </p>
         <button className="btn-primary" disabled={!track}>
           Agregar
