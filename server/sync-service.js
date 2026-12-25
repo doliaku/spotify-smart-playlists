@@ -231,10 +231,17 @@ export function createSyncService({ store, fetcher = fetch, intervalMs, startSch
     async remove(account, authorization) {
       await exclusive(account.user.id, () => {
         authorize(authorization, account.user.id);
+        const { tokens, sessionHash } = account;
         delete account.tokens;
         delete account.sessionHash;
+        try {
+          save();
+        } catch (error) {
+          if (tokens) account.tokens = tokens;
+          account.sessionHash = sessionHash;
+          throw error;
+        }
         providers.delete(account.user.id);
-        save();
       });
     },
     async update(account, smartPlaylists, migrate, authorization) {

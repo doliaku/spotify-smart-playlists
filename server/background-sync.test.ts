@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -248,6 +248,25 @@ describe('server-only Spotify sync', () => {
     spotify.refreshedUser = 'other-account';
     expect((await api('auth/token?force=1')).status).toBe(401);
     expect(saved()).not.toHaveProperty('tokens');
+  });
+
+  it('keeps the session available for retry when a disconnect cannot be persisted', async () => {
+    await listen(false);
+    await connect();
+    const before = saved();
+    const temporary = `${file()}.tmp`;
+    mkdirSync(temporary);
+    expect((await api('auth/session', 'DELETE')).status).toBe(500);
+    expect(await (await api('state')).json()).toMatchObject({ connected: true });
+    expect(saved()).toEqual(before);
+
+    rmdirSync(temporary);
+    expect((await api('auth/session', 'DELETE')).status).toBe(204);
+    expect(saved()).not.toHaveProperty('tokens');
+    expect(saved()).not.toHaveProperty('sessionHash');
+    await close?.();
+    await listen(false);
+    expect((await api('state')).status).toBe(401);
   });
 
   it('requires the session key, validates definitions, and preserves managed data unless recreating', async () => {
