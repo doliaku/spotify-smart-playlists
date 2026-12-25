@@ -5,7 +5,10 @@ import { RuleBuilder } from './components/RuleBuilder';
 import { Sidebar, type Selection } from './components/Sidebar';
 import { SyncLog } from './components/SyncLog';
 import { TrackTable } from './components/TrackTable';
-import { getAccessToken, getSession, getTokens, logout } from './lib/auth';
+import {
+  connectSpotify, getAccessToken, getSession, getSpotifyState, getTokens, logout, syncSpotifyLists, updateSpotifyLists,
+  type SpotifyDefinition, type SpotifyState,
+} from './lib/auth';
 import { addToDemoPlaylist, createDemoData, createDemoLibrary, createDemoProvider, type DemoLibrary } from './lib/demo';
 import { describeCriteria } from './lib/labels';
 import { createSpotifyProvider } from './lib/spotify';
@@ -17,6 +20,7 @@ const POLL_MS = 30_000;
 const LOG_LIMIT = 100;
 
 type Mode = 'demo' | 'spotify';
+type SpotifyEdit = (lists: SmartPlaylist[]) => SpotifyDefinition[];
 
 const readDemoLibrary = () => load<DemoLibrary>('demo.library', createDemoLibrary);
 const emptyData = (): ModeData => ({ smartPlaylists: [], log: [] });
@@ -27,8 +31,7 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 export default function App({ loginError }: { loginError: string }) {
   const [mode, setMode] = useState<Mode>(() => (getTokens() && load('mode', () => 'demo') === 'spotify' ? 'spotify' : 'demo'));
   const [session, setSession] = useState(getSession);
-  const [account, setUser] = useState<{ session: string; id: string; name: string } | null>(null);
-  const user = account?.session === session ? account : null;
+  const [spotifyState, setSpotifyState] = useState<SpotifyState | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState(loginError);
   const [connecting, setConnecting] = useState(false);
@@ -39,10 +42,12 @@ export default function App({ loginError }: { loginError: string }) {
   const [revision, setRevision] = useState(0);
   const [syncing, setSyncing] = useState(false);
   const [lastRun, setLastRun] = useState<Date | null>(null);
-  const [userAttempt, setUserAttempt] = useState(0);
+  const [disconnecting, setDisconnecting] = useState(false);
+  const spotifyGeneration = useRef(0);
+  const spotifyWork = useRef<Promise<void> | null>(null);
 
   const spotify = useMemo(
-    () => createSpotifyProvider((forceRefresh) => getAccessToken(forceRefresh, session)),
+    () => createSpotifyProvider((forceRefresh, rejectedToken) => getAccessToken(forceRefresh, session, rejectedToken)),
     [mode, session],
   );
   const demo = useMemo(
@@ -50,9 +55,12 @@ export default function App({ loginError }: { loginError: string }) {
     [],
   );
   const provider = mode === 'demo' ? demo : spotify;
+  const user = spotifyState?.user;
   /** Smart playlists are stored per Spotify account; null until we know which one is signed in. */
   const dataKey = mode === 'demo' ? 'data.demo' : user ? `data.spotify.${user.id}` : null;
-  const data = useMemo(() => (dataKey ? readData(dataKey) : emptyData()), [dataKey, revision]);
+  const demoData = useMemo(() => (dataKey === 'data.demo' ? readData(dataKey) : emptyData()), [dataKey, revision]);
+  const data = mode === 'demo' ? demoData : spotifyState ?? emptyData();
+  const busy = syncing || (mode === 'spotify' && (spotifyState?.syncing ?? false));
   const refresh = () => setRevision((r) => r + 1);
 
   const updateData = useCallback((key: string, change: (data: ModeData) => ModeData) => {
@@ -60,15 +68,53 @@ export default function App({ loginError }: { loginError: string }) {
     setRevision((r) => r + 1);
   }, []);
 
-  useEffect(() => {
-    if (mode !== 'spotify') return;
-    let cancelled = false;
-    spotify.getUser().then(
-      (me) => !cancelled && (setUser({ session, ...me }), setError('')),
-      (e) => !cancelled && setError(messageOf(e)),
-    );
-    return () => void (cancelled = true);
-  }, [mode, spotify, userAttempt]);
+  const syncSpotify = useCallback((force = false, edit?: SpotifyEdit) => {
+    if (spotifyWork.current && !force && !edit) return;
+    const generation = spotifyGeneration.current;
+    const active = () => spotifyGeneration.current === generation;
+    const work = (spotifyWork.current ?? Promise.resolve()).then(async () => {
+      if (!active()) return;
+      setSyncing(true);
+      try {
+        const current = await connectSpotify(session);
+        if (!active()) return;
+        if (current !== session) {
+          if (spotifyWork.current === work) spotifyWork.current = null;
+          setSession(current);
+          return;
+        }
+        let state = await getSpotifyState(session);
+        if (!active()) return;
+        if (state.connected) {
+          const legacyKey = `data.spotify.${state.user.id}`;
+          const legacy = readData(legacyKey).smartPlaylists;
+          if (legacy.length) {
+            if (!state.smartPlaylists.length) state = await updateSpotifyLists(session, legacy, true);
+            save(legacyKey, emptyData());
+          }
+          if (!active()) return;
+          if (edit) state = await updateSpotifyLists(session, edit(state.smartPlaylists));
+          if (!active()) return;
+          if (force || edit) state = await syncSpotifyLists(session, force);
+        }
+        if (!active()) return;
+        setSpotifyState(state);
+        setLastRun(state.lastRun ? new Date(state.lastRun) : null);
+        if (state.connected) {
+          const library = await spotify.listPlaylists();
+          if (active()) setPlaylists(library);
+        }
+        if (active()) setError(state.lastError ?? '');
+      } catch (error) {
+        if (active()) setError(messageOf(error));
+      } finally {
+        if (active()) setSyncing(false);
+      }
+    }).finally(() => {
+      if (spotifyWork.current === work) spotifyWork.current = null;
+    });
+    spotifyWork.current = work;
+  }, [session, spotify]);
 
   // An open editor belongs to the account it was opened under.
   useEffect(() => setEditing(null), [session]);
@@ -78,17 +124,19 @@ export default function App({ loginError }: { loginError: string }) {
 
   const sync = useCallback(
     async (force = false) => {
-      if (!dataKey) {
-        // The account lookup failed or is still in flight: ask again.
-        setUserAttempt((n) => n + 1);
+      if (mode === 'spotify') {
+        syncSpotify(force);
         return;
       }
+      if (!dataKey) return;
       if (running.current) {
         queued.current = force || (queued.current ?? false);
         return;
       }
       running.current = true;
       setSyncing(true);
+      const generation = spotifyGeneration.current;
+      const active = () => spotifyGeneration.current === generation;
       const hooks: SyncHooks = {
         patch: (id, patch) =>
           updateData(dataKey, (d) => ({
@@ -102,28 +150,32 @@ export default function App({ loginError }: { loginError: string }) {
           })),
       };
       const run = async () => {
-        setPlaylists(await syncAll(provider, readData(dataKey).smartPlaylists, hooks, force));
+        const current = await syncAll(provider, readData(dataKey).smartPlaylists, hooks, force);
+        if (active()) setPlaylists(current);
         // Includes playlists created during this run.
-        setPlaylists(await provider.listPlaylists());
+        const library = await provider.listPlaylists();
+        if (active()) setPlaylists(library);
       };
       try {
         // The lock stops two open tabs from creating the same playlist twice.
         if (navigator.locks) await navigator.locks.request('ssp-sync', run);
         else await run();
-        setError('');
-        setLastRun(new Date());
+        if (active()) {
+          setError('');
+          setLastRun(new Date());
+        }
       } catch (e) {
-        setError(messageOf(e));
+        if (active()) setError(messageOf(e));
       } finally {
         running.current = false;
-        setSyncing(false);
+        if (active()) setSyncing(false);
         setRevision((r) => r + 1);
         const next = queued.current;
         queued.current = null;
         if (next !== null) void latestSync.current(next);
       }
     },
-    [dataKey, provider, updateData],
+    [dataKey, mode, provider, syncSpotify, updateData],
   );
 
   const latestSync = useRef(sync);
@@ -134,8 +186,16 @@ export default function App({ loginError }: { loginError: string }) {
     void latestSync.current();
     const timer = setInterval(() => void latestSync.current(), POLL_MS);
     const onStorage = () => {
-      // Another tab may have connected a different account or disconnected.
-      setSession(getSession());
+      const current = getSession();
+      if (mode === 'spotify' && current !== session) {
+        spotifyGeneration.current++;
+        spotifyWork.current = null;
+        setSession(current);
+        setSpotifyState(null);
+        setSyncing(false);
+        setLastRun(null);
+        setSelection({ kind: 'smart', id: '' });
+      }
       setRevision((r) => r + 1);
     };
     window.addEventListener('storage', onStorage);
@@ -143,7 +203,7 @@ export default function App({ loginError }: { loginError: string }) {
       clearInterval(timer);
       window.removeEventListener('storage', onStorage);
     };
-  }, [dataKey]);
+  }, [mode, session]);
 
   const smart = data.smartPlaylists;
   const selected = selection.kind === 'smart' ? smart.find((s) => s.id === selection.id) ?? smart[0] : undefined;
@@ -164,18 +224,41 @@ export default function App({ loginError }: { loginError: string }) {
   }, [shownId, provider, revision, syncing, playlists]);
 
   const switchMode = (next: Mode) => {
+    spotifyGeneration.current++;
+    spotifyWork.current = null;
     save('mode', next);
     setMode(next);
     setSession(getSession());
-    setUser(null);
+    setSpotifyState(null);
+    setSyncing(false);
     setError('');
     setEditing(null);
     setSelection({ kind: 'smart', id: '' });
     setLastRun(null);
   };
 
+  const disconnectSpotify = async () => {
+    setDisconnecting(true);
+    try {
+      await logout();
+      switchMode('demo');
+    } catch (error) {
+      setError(messageOf(error));
+    } finally {
+      setDisconnecting(false);
+    }
+  };
+
   const saveSmart = (list: SmartPlaylist) => {
     if (!dataKey) return;
+    if (mode === 'spotify') {
+      syncSpotify(false, (lists) =>
+        lists.some((s) => s.id === list.id) ? lists.map((s) => (s.id === list.id ? list : s)) : [...lists, list],
+      );
+      setSelection({ kind: 'smart', id: list.id });
+      setEditing(null);
+      return;
+    }
     updateData(dataKey, (d) => ({
       ...d,
       smartPlaylists: d.smartPlaylists.some((s) => s.id === list.id)
@@ -195,8 +278,12 @@ export default function App({ loginError }: { loginError: string }) {
   const removeSmart = (list: SmartPlaylist) => {
     const keep = mode === 'spotify' ? ' La playlist ya creada en Spotify no se borra; solo deja de actualizarse.' : '';
     if (!dataKey || !window.confirm(`¿Eliminar la playlist inteligente “${list.name}”?${keep}`)) return;
+    if (mode === 'spotify') {
+      syncSpotify(false, (lists) => lists.filter((s) => s.id !== list.id));
+      return;
+    }
     updateData(dataKey, (d) => ({ ...d, smartPlaylists: d.smartPlaylists.filter((s) => s.id !== list.id) }));
-    if (mode === 'demo' && list.targetId) {
+    if (list.targetId) {
       const library = readDemoLibrary();
       save('demo.library', { ...library, playlists: library.playlists.filter((p) => p.id !== list.targetId) });
       void latestSync.current();
@@ -205,6 +292,10 @@ export default function App({ loginError }: { loginError: string }) {
 
   const recreate = (list: SmartPlaylist) => {
     if (!dataKey) return;
+    if (mode === 'spotify') {
+      syncSpotify(false, (lists) => lists.map((s) => (s.id === list.id ? { ...s, targetId: null } : s)));
+      return;
+    }
     updateData(dataKey, (d) => ({
       ...d,
       smartPlaylists: d.smartPlaylists.map((s) => (s.id === list.id ? { ...s, targetId: undefined, error: undefined } : s)),
@@ -242,9 +333,11 @@ export default function App({ loginError }: { loginError: string }) {
           role="status"
         >
           <div>{mode === 'demo' ? 'MODO DEMO' : user ? `SPOTIFY · ${user.name}` : 'CONECTANDO…'}</div>
-          <div>{syncing ? 'Sincronizando…' : lastRun ? `Sincronizado ${lastRun.toLocaleTimeString('es')} · cada 30 s` : 'Sin sincronizar'}</div>
+          <div>{busy ? 'Sincronizando…' : mode === 'spotify'
+            ? `${lastRun ? `Sincronizado ${lastRun.toLocaleTimeString('es')} · ` : ''}2do plano en servidor`
+            : lastRun ? `Sincronizado ${lastRun.toLocaleTimeString('es')} · cada 30 s` : 'Sin sincronizar'}</div>
         </div>
-        <button className="btn" onClick={() => void sync(true)} disabled={syncing}>
+        <button className="btn" onClick={() => void sync(true)} disabled={busy}>
           ⟳ Sincronizar ahora
         </button>
         {mode === 'demo' ? (
@@ -256,7 +349,7 @@ export default function App({ loginError }: { loginError: string }) {
             <button className="btn" onClick={() => switchMode('demo')}>
               Ver demo
             </button>
-            <button className="btn" onClick={() => (logout(), switchMode('demo'))}>
+            <button className="btn" onClick={() => void disconnectSpotify()} disabled={disconnecting}>
               Desconectar
             </button>
           </>

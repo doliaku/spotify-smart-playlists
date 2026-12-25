@@ -26,8 +26,8 @@ La app arranca en **modo demo**, sin cuenta de Spotify.
 
 ## Límites
 
-- La sincronización corre en el navegador: cada 30 s mientras la app está abierta, y al volver a abrirla.
-- Las reglas y la sesión se guardan en ese navegador.
+- Spotify se sincroniza en el servidor cada 60 s, incluso con el navegador cerrado. «Desconectar» detiene la sincronización.
+- El modo demo sigue guardando los datos en el navegador y se sincroniza cada 30 s mientras la app está abierta.
 - Las playlists inteligentes son espejo de sus reglas: los cambios hechos a mano en Spotify se sobrescriben.
 - El año es el de publicación del álbum (una remasterización puede tener un año posterior).
 - La popularidad solo existe en el modo demo: Spotify no la entrega a apps personales.
@@ -35,4 +35,10 @@ La app arranca en **modo demo**, sin cuenta de Spotify.
 
 ## Publicación
 
-`dist/` es un sitio estático; el servidor Express solo lo sirve y expone `/api/config`.
+Ejecuta `npm run build` en el paso de compilación y `npm start` en un proceso que siga activo aunque no haya visitas.
+Publica tanto `dist/` como `dist-server/` y conserva las dependencias de producción.
+
+Usa una sola instancia del servidor y configura `DATA_DIR` en un volumen persistente y privado. Por defecto se usa
+`~/.local/share/spotify-smart-playlists`. El archivo `state.json` contiene las reglas y las credenciales de Spotify:
+no lo publiques ni lo guardes en Git. Puedes cambiar el intervalo con `SYNC_INTERVAL_MS` y consultar el estado del
+programador en `/api/health`.
