@@ -50,12 +50,19 @@ export async function startLogin(clientId: string) {
 }
 
 async function requestTokens(clientId: string, body: Record<string, string>, previousRefresh = '') {
+  // False once the user disconnects or reconnects while a refresh is in flight.
+  const superseded = () => previousRefresh !== '' && getTokens()?.refreshToken !== previousRefresh;
   const response = await fetch('https://accounts.spotify.com/api/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ client_id: clientId, ...body }),
   });
   const data = await response.json().catch(() => ({}));
+  if (superseded()) {
+    const current = getTokens();
+    if (!current) throw new Error('Sesión de Spotify cerrada. Vuelve a conectar.');
+    return current;
+  }
   if (!response.ok) {
     if (data.error === 'invalid_grant') logout();
     throw new Error(`Spotify rechazó el inicio de sesión: ${data.error_description ?? response.status}. Vuelve a conectar.`);
@@ -87,17 +94,22 @@ export async function completeLogin(search: string) {
   });
 }
 
-let refreshing: Promise<Tokens> | null = null;
+let refreshing: { token: string; request: Promise<Tokens> } | null = null;
 
 export async function getAccessToken(forceRefresh = false): Promise<string> {
   // Another tab may refresh (and rotate the refresh token), so always re-read storage.
   const tokens = getTokens();
   if (!tokens) throw new Error('Sesión de Spotify cerrada. Vuelve a conectar.');
   if (!forceRefresh && tokens.expiresAt > Date.now() + 60_000) return tokens.accessToken;
-  refreshing ??= requestTokens(
-    tokens.clientId,
-    { grant_type: 'refresh_token', refresh_token: tokens.refreshToken },
-    tokens.refreshToken,
-  ).finally(() => (refreshing = null));
-  return (await refreshing).accessToken;
+  if (refreshing?.token !== tokens.refreshToken) {
+    const request = requestTokens(
+      tokens.clientId,
+      { grant_type: 'refresh_token', refresh_token: tokens.refreshToken },
+      tokens.refreshToken,
+    ).finally(() => {
+      if (refreshing?.request === request) refreshing = null;
+    });
+    refreshing = { token: tokens.refreshToken, request };
+  }
+  return (await refreshing.request).accessToken;
 }
