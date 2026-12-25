@@ -51,6 +51,15 @@ export function AddTrackModal({ library, smart, initialPlaylistId, preferredSmar
   };
   const track = selected === CUSTOM ? custom() : library.catalog.find((t) => t.id === selected)!;
   const matching = track ? destinations(track, smartForSource) : [];
+  const uncapped = track ? destinations(track, smartForSource.map((s) => ({ ...s, limit: null }))) : [];
+  const cut = uncapped.filter((s) => !matching.some((m) => m.id === s.id));
+  const names = (lists: SmartPlaylist[]) => lists.map((s) => s.name).join(', ');
+  const verdict = [
+    matching.length && `Entrará en: ${names(matching)}`,
+    cut.length && `Cumple las reglas, pero queda fuera por el límite de: ${names(cut)}`,
+  ]
+    .filter(Boolean)
+    .join('. ');
   const fields = [
     ['title', 'Título'],
     ['artist', 'Artista / Banda'],
@@ -102,9 +111,7 @@ export function AddTrackModal({ library, smart, initialPlaylistId, preferredSmar
         <p className="text-sm text-neutral-400" role="status">
           {!track
             ? 'Completa título, artista, año y duración.'
-            : matching.length
-              ? `Entrará en: ${matching.map((s) => s.name).join(', ')}`
-              : 'No entrará en ninguna playlist inteligente de esta lista.'}
+            : verdict || 'No entrará en ninguna playlist inteligente de esta lista.'}
         </p>
         <button className="btn-primary" disabled={!track}>
           Agregar
