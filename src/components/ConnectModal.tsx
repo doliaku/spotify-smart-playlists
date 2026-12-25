@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { redirectUri, startLogin } from '../lib/auth';
+import { invalidClientIdMessage, isValidClientId, redirectUri, startLogin } from '../lib/auth';
 import { load, save } from '../lib/storage';
 import { Modal } from './Modal';
 
@@ -17,9 +17,15 @@ export function ConnectModal({ onClose }: { onClose(): void }) {
   }, []);
 
   const connect = async () => {
-    save('clientId', clientId.trim());
+    const id = clientId.trim();
+    if (!id) return;
+    if (!isValidClientId(id)) {
+      setError(invalidClientIdMessage);
+      return;
+    }
     try {
-      await startLogin(clientId.trim());
+      save('clientId', id);
+      await startLogin(id);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -57,12 +63,12 @@ export function ConnectModal({ onClose }: { onClose(): void }) {
           void connect();
         }}
       >
-        <input className="field flex-1" aria-label="Client ID" placeholder="Client ID" value={clientId} onChange={(e) => setClientId(e.target.value)} />
+        <input className="field flex-1" aria-label="Client ID" aria-invalid={Boolean(error)} aria-describedby={error ? 'client-id-error' : undefined} placeholder="Client ID" value={clientId} onChange={(e) => (setClientId(e.target.value), setError(''))} />
         <button className="btn-primary" disabled={!clientId.trim()}>
           Conectar
         </button>
       </form>
-      {error && <p className="mt-3 text-sm text-red-300">{error}</p>}
+      {error && <p id="client-id-error" role="alert" className="mt-3 text-sm text-red-300">{error}</p>}
       <p className="mt-3 text-xs text-neutral-500">
         La sesión queda guardada solo en este navegador. Las playlists se sincronizan mientras la app esté abierta (y al
         volver a abrirla).
