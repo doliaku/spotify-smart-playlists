@@ -316,7 +316,7 @@ export default function App({ loginError }: { loginError: string }) {
         <Sidebar
           sources={sources}
           smart={smart}
-          selection={selected ? { kind: 'smart', id: selected.id } : selection}
+          selection={editing === 'new' ? null : selected ? { kind: 'smart', id: selected.id } : selection}
           onSelect={(next) => (setSelection(next), setEditing(null))}
           onNew={() => setEditing('new')}
           canCreate={dataKey !== null && sources.length > 0}
@@ -408,7 +408,8 @@ export default function App({ loginError }: { loginError: string }) {
         <AddTrackModal
           library={readDemoLibrary()}
           smart={smart}
-          initialPlaylistId={source && !source.id.startsWith('demo-smart-') ? source.id : undefined}
+          initialPlaylistId={source?.id ?? (!editing ? selected?.sourceId : undefined)}
+          preferredSmartId={!editing ? selected?.id : undefined}
           onAdd={addTrack}
           onClose={() => setAdding(false)}
         />
