@@ -36,9 +36,11 @@ function parsePageUrl(path: string, base: URL) {
 }
 
 export function createSpotifyProvider(
-  getToken: (forceRefresh?: boolean) => Promise<string>,
+  getToken: (forceRefresh?: boolean, rejectedToken?: string) => Promise<string>,
   fetcher: typeof fetch = (...args) => fetch(...args),
-  invalidateSession: () => void = clearTokens,
+  invalidateSession: (rejectedToken: string) => void = () => {
+    if (typeof localStorage !== 'undefined') clearTokens();
+  },
 ): MusicProvider & { getUser(): Promise<{ id: string; name: string }> } {
   // Keeps idle polling cheap: tracks are only downloaded again when the version key changes.
   const cache = new Map<string, { version: string; tracks: Track[] }>();
@@ -69,19 +71,20 @@ export function createSpotifyProvider(
         throw spotifyNetworkError();
       }
     };
-    let response = await send(await getToken(false));
+    const accessToken = await getToken(false);
+    let response = await send(accessToken);
     if (response.status === 401) {
-      const token = await getToken(true).catch((error: unknown) => {
+      const token = await getToken(true, accessToken).catch((error: unknown) => {
         if (!(error instanceof SpotifyError) || (error.code !== 'auth_expired' && error.code !== 'invalid_client')) {
           throw error;
         }
-        invalidateSession();
+        invalidateSession(accessToken);
         if (error.code === 'invalid_client') throw error;
         throw expiredSession(401);
       });
       response = await send(token);
       if (response.status === 401) {
-        invalidateSession();
+        invalidateSession(token);
         throw expiredSession(401);
       }
     }

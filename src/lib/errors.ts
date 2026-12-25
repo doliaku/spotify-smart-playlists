@@ -22,6 +22,9 @@ export class SpotifyError extends Error {
 export const expiredSession = (status?: number) =>
   new SpotifyError('auth_expired', 'Tu sesión de Spotify venció o fue revocada. Volvé a conectar tu cuenta para seguir sincronizando.', undefined, status);
 
+export const rejectedClient = (status?: number) =>
+  new SpotifyError('invalid_client', 'El Client ID no fue reconocido por Spotify. Revisalo en tu Spotify Developer Dashboard y volvé a intentar.', undefined, status);
+
 export const spotifyNetworkError = () =>
   new SpotifyError('network', 'No pudimos comunicarnos con Spotify. Revisá tu conexión y volvé a intentar.');
 

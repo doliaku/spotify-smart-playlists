@@ -1,4 +1,6 @@
-import { expiredSession, rateLimited, retryAfterSeconds, SpotifyError, spotifyNetworkError } from './errors';
+import { expiredSession, rateLimited, rejectedClient, retryAfterSeconds, SpotifyError, spotifyNetworkError } from './errors';
+
+import type { ModeData, SmartPlaylist } from './types';
 
 const SCOPES = [
   'user-library-read',
@@ -20,6 +22,24 @@ interface Tokens {
   session?: string;
 }
 
+interface Session {
+  userId: string;
+  sessionKey: string;
+}
+
+export interface SpotifyState extends ModeData {
+  user: { id: string; name: string };
+  connected: boolean;
+  canImport: boolean;
+  imported?: boolean;
+  syncing: boolean;
+  lastRun: string | null;
+  lastError: string | null;
+  lastErrorCode?: 'invalid_client' | 'auth_expired';
+  retryAfterSec?: number;
+  intervalMs: number;
+}
+
 export const redirectUri = () => `${window.location.origin}/callback`;
 
 const base64Url = (bytes: Uint8Array) =>
@@ -27,7 +47,7 @@ const base64Url = (bytes: Uint8Array) =>
 
 const randomString = () => base64Url(crypto.getRandomValues(new Uint8Array(48)));
 
-export function getTokens(): Tokens | null {
+export function getTokens(): Tokens | Session | null {
   try {
     return JSON.parse(localStorage.getItem(TOKENS_KEY) ?? 'null');
   } catch {
@@ -35,13 +55,113 @@ export function getTokens(): Tokens | null {
   }
 }
 
-export const getSession = () => getTokens()?.session ?? '';
+export function getSession() {
+  const saved = getTokens();
+  return !saved ? '' : 'sessionKey' in saved ? saved.sessionKey : saved.session ?? saved.refreshToken;
+}
 
 export const clearTokens = () => localStorage.removeItem(TOKENS_KEY);
 
 export const isValidClientId = (id: string): boolean => /^[0-9a-f]{32}$/i.test(id.trim());
 export const invalidClientIdMessage =
   'Un Client ID de Spotify tiene 32 caracteres hexadecimales (0–9, a–f). Copialo desde el Spotify Developer Dashboard.';
+function assertSession(expected: string) {
+  const current = getSession();
+  if (!current) throw expiredSession();
+  if (current !== expected) throw new SpotifyError('auth_expired', 'La cuenta de Spotify cambió en otra pestaña.');
+}
+
+async function request<T>(path: string, method = 'GET', body?: unknown, session?: Session): Promise<T> {
+  const response = await fetch(`/api/${path}`, {
+    method,
+    headers: {
+      ...(session ? { Authorization: `Bearer ${session.sessionKey}` } : {}),
+      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }).catch(() => { throw spotifyNetworkError(); });
+  if (response.status === 204) return undefined as T;
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data) {
+    if (data?.code === 'invalid_client') {
+      throw new SpotifyError('invalid_client', data.error ?? rejectedClient().message, undefined, response.status);
+    }
+    if (response.status === 401) throw expiredSession(response.status);
+    if (response.status === 429) throw rateLimited(retryAfterSeconds(response.headers.get('Retry-After')));
+    if (data?.code === 'network') throw spotifyNetworkError();
+    throw new SpotifyError('api_error', data?.error ?? 'No se pudo conectar con el servidor.', undefined, response.status);
+  }
+  return data;
+}
+
+async function register(tokens: Tokens, expected: string): Promise<Session> {
+  const { user, sessionKey } = await request<SpotifyState & { sessionKey: string }>('auth/session', 'POST', tokens);
+  const session = { userId: user.id, sessionKey };
+  if (getSession() !== expected) {
+    await request<void>('auth/session', 'DELETE', undefined, session).catch(() => {});
+    assertSession(expected);
+  }
+  localStorage.setItem(TOKENS_KEY, JSON.stringify(session));
+  return session;
+}
+
+let registering: { expected: string; promise: Promise<Session> } | undefined;
+
+async function ensureSession(expected: string) {
+  assertSession(expected);
+  const saved = getTokens()!;
+  if ('sessionKey' in saved) return saved;
+  if (registering?.expected === expected) return registering.promise;
+  const promise = register(saved, expected).catch((error: unknown) => {
+    clearRejectedSession(expected, error);
+    throw error;
+  }).finally(() => {
+    if (registering?.promise === promise) registering = undefined;
+  });
+  registering = { expected, promise };
+  return promise;
+}
+
+export async function logout() {
+  const saved = getTokens();
+  const expected = getSession();
+  if (saved && 'sessionKey' in saved) {
+    try {
+      await request<void>('auth/session', 'DELETE', undefined, saved);
+    } catch (error) {
+      if (!(error instanceof SpotifyError && error.status === 401)) throw error;
+    }
+  }
+  if (getSession() === expected) localStorage.removeItem(TOKENS_KEY);
+}
+
+async function authenticated<T>(session: Session, path: string, method?: string, body?: unknown) {
+  assertSession(session.sessionKey);
+  const data = await request<T>(path, method, body, session).catch((error: unknown) => {
+    clearRejectedSession(session.sessionKey, error);
+    throw error;
+  });
+  assertSession(session.sessionKey);
+  return data;
+}
+
+function clearRejectedSession(expected: string, error: unknown) {
+  if (getSession() === expected && error instanceof SpotifyError &&
+    (error.code === 'invalid_client' || error.code === 'auth_expired')) clearTokens();
+}
+
+export const connectSpotify = async (expected: string) => (await ensureSession(expected)).sessionKey;
+
+export const getSpotifyState = async (expected: string) =>
+  authenticated<SpotifyState>(await ensureSession(expected), 'state');
+
+export type SpotifyDefinition = SmartPlaylist | (Omit<SmartPlaylist, 'targetId'> & { targetId: null });
+
+export const updateSpotifyLists = async (expected: string, smartPlaylists: SpotifyDefinition[], migrate = false) =>
+  authenticated<SpotifyState>(await ensureSession(expected), 'smart-playlists', 'PUT', { smartPlaylists, migrate });
+
+export const syncSpotifyLists = async (expected: string, force: boolean) =>
+  authenticated<SpotifyState>(await ensureSession(expected), 'sync', 'POST', { force });
 
 export async function startLogin(clientId: string) {
   if (!isValidClientId(clientId)) throw new SpotifyError('invalid_client', invalidClientIdMessage);
@@ -65,53 +185,32 @@ export async function startLogin(clientId: string) {
   window.location.assign(`https://accounts.spotify.com/authorize?${params}`);
 }
 
-async function requestTokens(
-  clientId: string,
-  body: Record<string, string>,
-  previousRefresh = '',
-  session: string = crypto.randomUUID(),
-) {
-  // False once the user disconnects or reconnects while a refresh is in flight.
-  const superseded = () => body.grant_type === 'refresh_token' &&
-    (getSession() !== session || getTokens()?.refreshToken !== previousRefresh);
+async function requestTokens(clientId: string, body: Record<string, string>) {
   const response = await fetch('https://accounts.spotify.com/api/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ client_id: clientId, ...body }),
   }).catch(() => { throw spotifyNetworkError(); });
   const data = await response.json().catch(() => ({}));
-  if (superseded()) {
-    const current = getTokens();
-    if (!current) throw expiredSession();
-    return current;
-  }
   if (!response.ok) {
     if (data?.error === 'invalid_client') {
-      if (body.grant_type === 'refresh_token') clearTokens();
-      throw new SpotifyError('invalid_client', 'El Client ID no fue reconocido por Spotify. Revisalo en tu Spotify Developer Dashboard y volvé a intentar.', undefined, response.status);
-    }
-    if (body.grant_type === 'refresh_token' && (data?.error === 'invalid_grant' || [400, 401].includes(response.status))) {
-      clearTokens();
-      throw expiredSession(response.status);
+      throw rejectedClient(response.status);
     }
     if (response.status === 429) {
       const seconds = retryAfterSeconds(response.headers.get('Retry-After'));
-      if (body.grant_type === 'refresh_token') throw rateLimited(seconds);
       throw new SpotifyError('rate_limited', `Spotify limitó las solicitudes. Esperá ${seconds} s y volvé a conectar.`, seconds, 429);
     }
     throw new SpotifyError('api_error', `Spotify rechazó la solicitud de sesión (${response.status}). Volvé a intentar.`, undefined, response.status);
   }
-  if (!data?.access_token || !Number.isFinite(data.expires_in) || !(data.refresh_token ?? previousRefresh)) {
+  if (!data?.access_token || !Number.isFinite(data.expires_in) || !data.refresh_token) {
     throw new SpotifyError('api_error', 'Spotify devolvió una sesión incompleta. Volvé a intentar.');
   }
   const tokens: Tokens = {
     clientId,
     accessToken: data.access_token,
-    refreshToken: data.refresh_token ?? previousRefresh,
+    refreshToken: data.refresh_token,
     expiresAt: Date.now() + data.expires_in * 1000,
-    session,
   };
-  localStorage.setItem(TOKENS_KEY, JSON.stringify(tokens));
   return tokens;
 }
 
@@ -136,40 +235,37 @@ export async function completeLogin(search: string) {
   if (!pending?.state || !pending.verifier || !code || params.get('state') !== pending.state) {
     throw new SpotifyError('auth_state_mismatch', 'La sesión de inicio de sesión venció o no coincide. Intentá conectar de nuevo.');
   }
-  await requestTokens(pending.clientId, {
+  const expected = getSession();
+  const tokens = await requestTokens(pending.clientId, {
     grant_type: 'authorization_code',
     code,
     redirect_uri: redirectUri(),
     code_verifier: pending.verifier,
   });
+  await register(tokens, expected);
 }
 
-let refreshing: { session: string; token: string; request: Promise<Tokens> } | null = null;
+let lastToken: { sessionKey: string; accessToken: string; expiresAt: number } | undefined;
+let requesting: { sessionKey: string; promise: Promise<string> } | undefined;
 
-/** Fails instead of handing out the token of a different sign-in than the caller started with. */
-export async function getAccessToken(forceRefresh = false, session = getSession()): Promise<string> {
-  const assertSameSession = (current: Tokens) => {
-    if ((current.session ?? '') !== session) {
-      throw new SpotifyError('auth_expired', 'La cuenta de Spotify cambió en otra pestaña.');
-    }
-  };
-  // Another tab may refresh (and rotate the refresh token), so always re-read storage.
-  const tokens = getTokens();
-  if (!tokens) throw expiredSession();
-  assertSameSession(tokens);
-  if (!forceRefresh && tokens.expiresAt > Date.now() + 60_000) return tokens.accessToken;
-  if (refreshing?.session !== session || refreshing.token !== tokens.refreshToken) {
-    const request = requestTokens(
-      tokens.clientId,
-      { grant_type: 'refresh_token', refresh_token: tokens.refreshToken },
-      tokens.refreshToken,
-      session,
-    ).finally(() => {
-      if (refreshing?.request === request) refreshing = null;
-    });
-    refreshing = { session, token: tokens.refreshToken, request };
+export async function getAccessToken(forceRefresh = false, expected = getSession(), rejectedToken?: string): Promise<string> {
+  const session = await ensureSession(expected);
+  assertSession(session.sessionKey);
+  if (requesting?.sessionKey === session.sessionKey) {
+    const accessToken = await requesting.promise;
+    assertSession(session.sessionKey);
+    if (!forceRefresh || accessToken !== rejectedToken) return accessToken;
   }
-  const refreshed = await refreshing.request;
-  assertSameSession(refreshed);
-  return refreshed.accessToken;
+  if (lastToken?.sessionKey === session.sessionKey && lastToken.expiresAt > Date.now() + 60_000 &&
+    (!forceRefresh || (rejectedToken && rejectedToken !== lastToken.accessToken))) return lastToken.accessToken;
+  const promise = authenticated<{ accessToken: string; expiresAt: number }>(
+    session, `auth/token${forceRefresh ? '?force=1' : ''}`,
+  ).then((token) => {
+    lastToken = { ...token, sessionKey: session.sessionKey };
+    return token.accessToken;
+  }).finally(() => {
+    if (requesting?.promise === promise) requesting = undefined;
+  });
+  requesting = { promise, sessionKey: session.sessionKey };
+  return promise;
 }

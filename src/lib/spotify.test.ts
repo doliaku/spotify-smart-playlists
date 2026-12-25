@@ -94,7 +94,7 @@ describe('Spotify provider', () => {
       .mockResolvedValueOnce(Response.json({ id: 'user', display_name: 'User' }));
     const provider = createSpotifyProvider(getToken, fetcher);
     await expect(provider.getUser()).resolves.toEqual({ id: 'user', name: 'User' });
-    expect(getToken.mock.calls).toEqual([[false], [true]]);
+    expect(getToken.mock.calls).toEqual([[false], [true, 'old']]);
     expect(fetcher.mock.calls.map(([, init]) => new Headers(init?.headers).get('Authorization'))).toEqual(['Bearer old', 'Bearer fresh']);
   });
 
@@ -109,7 +109,7 @@ describe('Spotify provider', () => {
     const provider = createSpotifyProvider(getToken, fetcher);
     await expect(provider.getUser()).rejects.toMatchObject({ code: refreshError ?? 'auth_expired', ...(refreshError === 'invalid_client' ? {} : { status: 401 }) });
     expect(storage.has('ssp.tokens')).toBe(false);
-    expect(getToken.mock.calls).toEqual([[false], [true]]);
+    expect(getToken.mock.calls).toEqual([[false], [true, 'token']]);
     expect(fetcher).toHaveBeenCalledTimes(refreshError ? 1 : 2);
   });
 
@@ -125,7 +125,7 @@ describe('Spotify provider', () => {
     const provider = createSpotifyProvider(getToken, fetcher);
     await expect(provider.getUser()).rejects.toBe(error);
     expect(removeItem).not.toHaveBeenCalled();
-    expect(getToken.mock.calls).toEqual([[false], [true]]);
+    expect(getToken.mock.calls).toEqual([[false], [true, 'token']]);
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 

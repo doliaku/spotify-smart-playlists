@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearTokens, completeLogin, getAccessToken, getTokens, isValidClientId, startLogin } from './auth';
+import { completeLogin, getAccessToken, getTokens, isValidClientId, logout, startLogin } from './auth';
 
 const clientId = '0123456789abcdef0123456789abcdef';
 const pending = { clientId, state: 'expected', verifier: 'test-verifier' };
@@ -83,107 +83,136 @@ describe('completeLogin', () => {
 
   it('exchanges a valid callback and saves the session', async () => {
     sessionStorage.setItem(pendingKey, JSON.stringify(pending));
-    fetcher.mockResolvedValue(Response.json({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 }));
+    fetcher.mockResolvedValueOnce(Response.json({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 }))
+      .mockResolvedValueOnce(Response.json({ user: { id: 'a' }, sessionKey: 'a' }));
     await completeLogin('?code=code&state=expected');
     expect(Object.fromEntries(fetcher.mock.calls[0][1]?.body as URLSearchParams)).toMatchObject({
       grant_type: 'authorization_code', code: 'code', code_verifier: pending.verifier,
     });
-    expect(getTokens()).toMatchObject({ clientId, accessToken: 'access', refreshToken: 'refresh' });
+    expect(fetcher.mock.calls[1][0]).toBe('/api/auth/session');
+    expect(getTokens()).toEqual({ userId: 'a', sessionKey: 'a' });
   });
 });
 
 describe('getAccessToken', () => {
   beforeEach(() => {
-    localStorage.setItem(tokenKey, JSON.stringify({ clientId, accessToken: 'old', refreshToken: 'refresh', expiresAt: 0 }));
+    signIn('refresh-session');
   });
 
-  it('refreshes an expired token and preserves the refresh token when Spotify does not rotate it', async () => {
-    fetcher.mockResolvedValue(Response.json({ access_token: 'new', expires_in: 3600 }));
+  it('gets an access token from the server and reuses it while it is valid', async () => {
+    fetcher.mockResolvedValue(Response.json({ accessToken: 'new', expiresAt: Date.now() + 3_600_000 }));
     await expect(getAccessToken()).resolves.toBe('new');
-    expect(Object.fromEntries(fetcher.mock.calls[0][1]?.body as URLSearchParams)).toMatchObject({
-      grant_type: 'refresh_token', refresh_token: 'refresh',
-    });
-    expect(getTokens()).toMatchObject({ accessToken: 'new', refreshToken: 'refresh' });
+    expect(fetcher.mock.calls[0][0]).toBe('/api/auth/token');
+    expect(getTokens()).toEqual({ userId: 'refresh-session', sessionKey: 'refresh-session' });
     await expect(getAccessToken()).resolves.toBe('new');
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
-    [403, { error: 'invalid_grant' }],
-    [400, {}],
-    [401, {}],
-  ])('clears the session when refresh is rejected (%s, %j)', async (status, body) => {
-    fetcher.mockResolvedValue(Response.json(body, { status }));
-    await expect(getAccessToken()).rejects.toMatchObject({ code: 'auth_expired', status });
+  it('clears the session when the server reports a rejected refresh', async () => {
+    fetcher.mockResolvedValue(Response.json({ error: 'invalid_grant' }, { status: 401 }));
+    await expect(getAccessToken(true)).rejects.toMatchObject({ code: 'auth_expired', status: 401 });
     expect(getTokens()).toBeNull();
   });
 
   it('clears the session and preserves invalid_client when a refresh returns HTTP 400', async () => {
-    fetcher.mockResolvedValue(Response.json({ error: 'invalid_client' }, { status: 400 }));
-    await expect(getAccessToken()).rejects.toMatchObject({ code: 'invalid_client', status: 400 });
+    fetcher.mockResolvedValue(Response.json({ code: 'invalid_client' }, { status: 400 }));
+    await expect(getAccessToken(true)).rejects.toMatchObject({ code: 'invalid_client', status: 400 });
     expect(getTokens()).toBeNull();
+  });
+
+  it('keeps the session when the server returns a rate limit', async () => {
+    fetcher.mockResolvedValue(new Response(null, { status: 429, headers: { 'Retry-After': '20' } }));
+    await expect(getAccessToken(true)).rejects.toMatchObject({ code: 'rate_limited', retryAfterSec: 20 });
+    expect(getTokens()).toEqual({ userId: 'refresh-session', sessionKey: 'refresh-session' });
   });
 });
 
 const signIn = (name: string) =>
   localStorage.setItem(
     'ssp.tokens',
-    JSON.stringify({ clientId: 'c', accessToken: `access-${name}`, refreshToken: `refresh-${name}`, expiresAt: 0 }),
+    JSON.stringify({ userId: name, sessionKey: name }),
   );
 
-function pendingRefresh() {
+async function pendingRefresh() {
   let answer!: (response: Response) => void;
-  vi.stubGlobal('fetch', () => new Promise<Response>((resolve) => (answer = resolve)));
-  const token = getAccessToken();
+  vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+    if (url === '/api/auth/session' && init.method === 'DELETE') return Promise.resolve(new Response(null, { status: 204 }));
+    expect(url).toBe('/api/auth/token?force=1');
+    return new Promise<Response>((resolve) => (answer = resolve));
+  });
+  const token = getAccessToken(true);
+  await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
   return {
     token,
-    succeed: () => answer(new Response(JSON.stringify({ access_token: 'new', expires_in: 3600 }))),
-    reject: () => answer(new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 })),
+    succeed: () => answer(Response.json({ accessToken: 'new', expiresAt: Date.now() + 3_600_000 })),
+    reject: () => answer(Response.json({ error: 'invalid_grant' }, { status: 401 })),
   };
 }
 
 describe('token refresh', () => {
   beforeEach(() => signIn('a'));
-
-  it('stores the refreshed token', async () => {
-    const refresh = pendingRefresh();
+  it('gets the refreshed token without storing Spotify credentials in the browser', async () => {
+    const refresh = await pendingRefresh();
     refresh.succeed();
     expect(await refresh.token).toBe('new');
-    expect(getTokens()?.refreshToken).toBe('refresh-a');
+    expect(getTokens()).toEqual({ userId: 'a', sessionKey: 'a' });
   });
 
   it('does not undo a disconnect made while in flight', async () => {
-    const refresh = pendingRefresh();
-    clearTokens();
+    const refresh = await pendingRefresh();
+    await logout();
     refresh.succeed();
     await expect(refresh.token).rejects.toMatchObject({ code: 'auth_expired' });
     expect(getTokens()).toBeNull();
   });
 
   it('does not log out a newer session when the old refresh token is rejected', async () => {
-    const refresh = pendingRefresh();
+    const refresh = await pendingRefresh();
     signIn('b');
     refresh.reject();
-    await refresh.token;
-    expect(getTokens()?.refreshToken).toBe('refresh-b');
+    await expect(refresh.token).rejects.toThrow();
+    expect(getTokens()).toEqual({ userId: 'b', sessionKey: 'b' });
   });
 
   it('refuses to hand a session the token of another account', async () => {
-    localStorage.setItem(
-      'ssp.tokens',
-      JSON.stringify({ clientId: 'c', accessToken: 'other', refreshToken: 'r', expiresAt: Date.now() + 3_600_000, session: 's2' }),
-    );
+    signIn('s2');
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+      expect(url).toBe('/api/auth/token');
+      expect(init.headers).toEqual({ Authorization: 'Bearer s2' });
+      return Promise.resolve(Response.json({ accessToken: 'other', expiresAt: Date.now() + 3_600_000 }));
+    });
     await expect(getAccessToken(false, 's1')).rejects.toThrow('cambió');
     expect(await getAccessToken(false, 's2')).toBe('other');
   });
 
-  it('leaves a newer sign-in intact when the old in-flight refresh uses the same refresh token', async () => {
-    const current = getTokens()!;
-    localStorage.setItem(tokenKey, JSON.stringify({ ...current, session: 'original' }));
-    const refresh = pendingRefresh();
-    localStorage.setItem(tokenKey, JSON.stringify({ ...current, session: 'replacement' }));
-    refresh.reject();
-    await expect(refresh.token).rejects.toMatchObject({ code: 'auth_expired' });
-    expect(getTokens()?.session).toBe('replacement');
+  it('registers a legacy browser login once before requesting a server token', async () => {
+    const legacy = { clientId: 'c', accessToken: 'legacy', refreshToken: 'legacy-refresh', expiresAt: 0 };
+    localStorage.setItem(tokenKey, JSON.stringify(legacy));
+    const fetcher = vi.fn(async (url: string, init: RequestInit) => {
+      if (url === '/api/auth/session') {
+        expect(JSON.parse(String(init.body))).toEqual(legacy);
+        return Response.json({ user: { id: 'migrated' }, sessionKey: 'migrated-key' });
+      }
+      expect(url).toBe('/api/auth/token');
+      expect(init.headers).toEqual({ Authorization: 'Bearer migrated-key' });
+      return Response.json({ accessToken: 'migrated-access', expiresAt: Date.now() + 3_600_000 });
+    });
+    vi.stubGlobal('fetch', fetcher);
+    expect(await Promise.all([getAccessToken(), getAccessToken()])).toEqual(['migrated-access', 'migrated-access']);
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['/api/auth/session', '/api/auth/token']);
+    expect(getTokens()).toEqual({ userId: 'migrated', sessionKey: 'migrated-key' });
+  });
+
+  it('leaves a replacement login intact when the old migration uses the same refresh token', async () => {
+    const legacy = { clientId, accessToken: 'legacy', refreshToken: 'same', expiresAt: 0 };
+    localStorage.setItem(tokenKey, JSON.stringify({ ...legacy, session: 'original' }));
+    let answer!: (response: Response) => void;
+    fetcher.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    const token = getAccessToken();
+    await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+    localStorage.setItem(tokenKey, JSON.stringify({ ...legacy, session: 'replacement' }));
+    answer(Response.json({ error: 'invalid_grant' }, { status: 401 }));
+    await expect(token).rejects.toMatchObject({ code: 'auth_expired' });
+    expect(getTokens()).toMatchObject({ session: 'replacement' });
   });
 });
