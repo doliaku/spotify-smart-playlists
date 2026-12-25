@@ -23,10 +23,11 @@ export interface SyncHooks {
   log(entry: Omit<LogEntry, 'id' | 'at'>): void;
 }
 
-const describe = (plan: WritePlan) => {
+const describe = (plan: WritePlan, others: number) => {
   const parts = [];
   if (plan.added.length) parts.push(`+${plan.added.length} agregados`);
-  if (plan.removed.length) parts.push(`−${plan.removed.length} quitados`);
+  const removed = plan.removed.length + others;
+  if (removed) parts.push(`−${removed} quitados`);
   return parts.join(', ') || 'orden actualizado';
 };
 
@@ -50,6 +51,7 @@ async function syncOne(
   const desired = evaluate(await provider.getTracks(list.sourceId, force), list);
   let { targetId } = list;
   let current: string[] = [];
+  let others = 0;
   const created = !targetId;
 
   if (!targetId) {
@@ -61,16 +63,19 @@ async function syncOne(
       hooks.patch(list.id, { syncedName: list.name });
     }
     current = (await provider.getTracks(targetId, force)).map((t) => t.uri);
+    others = provider.otherItems?.(targetId) ?? 0;
   }
 
   const plan = planSync(current, desired.map((t) => t.uri));
+  // Items that aren't tracks can only be removed by replacing the whole playlist.
+  if (others) plan.strategy = 'replace';
   if (plan.strategy !== 'none') await provider.writePlaylist(targetId, plan, desired);
 
   hooks.patch(list.id, { lastSync: new Date().toISOString(), trackCount: desired.length, error: undefined });
   if (created) {
     hooks.log({ playlistName: list.name, kind: 'created', message: `Playlist creada con ${desired.length} temas` });
   } else if (plan.strategy !== 'none') {
-    hooks.log({ playlistName: list.name, kind: 'updated', message: describe(plan) });
+    hooks.log({ playlistName: list.name, kind: 'updated', message: describe(plan, others) });
   }
 }
 
