@@ -8,15 +8,16 @@ interface Props {
   library: DemoLibrary;
   smart: SmartPlaylist[];
   initialPlaylistId?: string;
+  preferredSmartId?: string;
   onAdd(playlistId: string, track: Track): void;
   onClose(): void;
 }
 
 const CUSTOM = 'custom';
 
-export function AddTrackModal({ library, smart, initialPlaylistId, onAdd, onClose }: Props) {
+export function AddTrackModal({ library, smart, initialPlaylistId, preferredSmartId, onAdd, onClose }: Props) {
   const sources = library.playlists.filter((p) => !p.managed);
-  const [playlistId, setPlaylistId] = useState(initialPlaylistId ?? sources[0].id);
+  const [playlistId, setPlaylistId] = useState(() => sources.find((p) => p.id === initialPlaylistId)?.id ?? sources[0].id);
   const [choice, setChoice] = useState('');
   const [form, setForm] = useState({ title: '', artist: '', album: '', year: '', duration: '3:30' });
 
@@ -24,7 +25,15 @@ export function AddTrackModal({ library, smart, initialPlaylistId, onAdd, onClos
   const available = library.catalog
     .filter((t) => !playlist.trackIds.includes(t.id))
     .sort((a, b) => a.artists[0].localeCompare(b.artists[0], 'es'));
-  const selected = choice || available[0]?.id || CUSTOM;
+  const smartForSource = smart.filter((s) => s.sourceId === playlistId);
+  const preferred = smartForSource.find((s) => s.id === preferredSmartId);
+  const matches = (track: Track, list: SmartPlaylist) => evaluate([track], { ...list, limit: null }).length > 0;
+  const selected =
+    choice ||
+    (preferred && available.find((t) => matches(t, preferred)))?.id ||
+    available.find((t) => smartForSource.some((s) => matches(t, s)))?.id ||
+    available[0]?.id ||
+    CUSTOM;
 
   const custom = (): Track | null => {
     const duration = /^(\d+):([0-5]\d)$/.exec(form.duration.trim());
@@ -42,9 +51,7 @@ export function AddTrackModal({ library, smart, initialPlaylistId, onAdd, onClos
     };
   };
   const track = selected === CUSTOM ? custom() : library.catalog.find((t) => t.id === selected)!;
-  const matching = track
-    ? smart.filter((s) => s.sourceId === playlistId && evaluate([track], { ...s, limit: null }).length > 0)
-    : [];
+  const matching = track ? smartForSource.filter((s) => matches(track, s)) : [];
   const fields = [
     ['title', 'Título'],
     ['artist', 'Artista / Banda'],

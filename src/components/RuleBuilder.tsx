@@ -47,6 +47,7 @@ export function RuleBuilder({ initial, sources, provider, withPopularity, onSave
   }, [list.sourceId, provider]);
 
   const source = loaded?.id === list.sourceId ? loaded : null;
+  const hasRuleValue = list.rules.some((rule) => rule.value.trim() || (rule.op === 'between' && rule.value2?.trim()));
   const complete = list.rules.length > 0 && list.rules.every(isRuleComplete);
   const preview = useMemo(
     () => evaluate(source?.tracks ?? [], { ...list, rules: list.rules.filter(isRuleComplete) }),
@@ -90,12 +91,13 @@ export function RuleBuilder({ initial, sources, provider, withPopularity, onSave
         </div>
 
         <div className="flex items-center gap-2 text-sm max-sm:flex-wrap">
-          Cumplir
-          <select className="field" aria-label="Combinar reglas" value={list.match} onChange={(e) => change({ match: e.target.value as 'all' | 'any' })}>
-            <option value="all">todas</option>
-            <option value="any">cualquiera</option>
-          </select>
-          de las siguientes reglas:
+          Si cumple
+          <span>
+            <select className="field" aria-label="Combinar reglas" value={list.match} onChange={(e) => change({ match: e.target.value as 'all' | 'any' })}>
+              <option value="all">todas las reglas</option>
+              <option value="any">al menos una regla</option>
+            </select>:
+          </span>
         </div>
 
         {list.rules.map((rule) => (
@@ -197,19 +199,27 @@ export function RuleBuilder({ initial, sources, provider, withPopularity, onSave
           Cancelar
         </button>
         {!valid && (
-          <span className="text-sm text-amber-300">
+          <span className="text-sm text-neutral-400">
             {!hasSource
               ? 'Elige una lista origen para guardarla.'
-              : complete
-                ? 'Ponle un nombre para guardarla.'
-                : 'Completa todas las reglas para guardarla.'}
+              : !hasRuleValue && !list.name.trim()
+                ? 'Para guardar la playlist, escribe un nombre y completa todas las reglas.'
+                : complete
+                  ? 'Ponle un nombre para guardarla.'
+                  : 'Completa todas las reglas para guardarla.'}
           </span>
         )}
         <span className="text-sm text-neutral-400" role="status">
-          {source?.error ?? (source ? `Vista previa: ${preview.length} de ${source.tracks.length} temas` : 'Cargando lista origen…')}
+          {source?.error ?? (source ? hasRuleValue && `Vista previa: ${preview.length} de ${source.tracks.length} temas` : 'Cargando lista origen…')}
         </span>
       </div>
-      {source && <TrackTable tracks={preview} withPopularity={withPopularity} />}
+      {(source || !hasRuleValue) && (
+        <TrackTable
+          tracks={preview}
+          withPopularity={withPopularity}
+          emptyMessage={hasRuleValue ? undefined : 'Escribe un valor en las reglas para ver los temas que coinciden.'}
+        />
+      )}
     </form>
   );
 }
