@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { describeCriteria } from './labels';
-import { completeRules, evaluate, isRuleComplete, matchesRule } from './rules';
+import { completeRules, evaluate, isRuleComplete, matchesRule, parseLimit } from './rules';
 import type { Criteria, Rule, Track } from './types';
 
 const track = (id: string, patch: Partial<Track> = {}): Track => ({
@@ -189,6 +189,15 @@ describe('limits and sorting', () => {
     expect(by(3, 'minutes')).toEqual([]);
     expect(by(1, 'hours')).toEqual(['b', 'c', 'a']);
     expect(by(1, 'tracks')).toEqual(['b']);
+  });
+
+  it('takes fractions of time but only whole tracks', () => {
+    expect(parseLimit('1.5', 'hours')).toBe(1.5);
+    expect(parseLimit('0.5', 'minutes')).toBe(0.5);
+    expect(parseLimit('1.5')).toBe(1);
+    for (const none of ['', '0', '-1', 'x']) expect(parseLimit(none, 'hours')).toBeNull();
+    expect(parseLimit('0.5')).toBeNull();
+    expect(run(tracks, { rules, limit: 0.1, limitUnit: 'hours' })).toEqual(['b']);
   });
 
   it('shuffles the same way on every evaluation, per playlist', () => {

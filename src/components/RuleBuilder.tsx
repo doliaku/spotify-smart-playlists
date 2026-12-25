@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { LIMIT_UNITS, SORT_LABELS } from '../lib/labels';
-import { completeRules, evaluate, isRuleComplete } from '../lib/rules';
+import { completeRules, evaluate, isRuleComplete, parseLimit } from '../lib/rules';
 import type { LimitUnit, MusicProvider, PlaylistInfo, SmartPlaylist, SortKey, Track } from '../lib/types';
 import { newRule, RuleList } from './RuleList';
 import { TrackTable } from './TrackTable';
@@ -29,6 +29,13 @@ export function RuleBuilder({ initial, sources, provider, withPopularity, onSave
   );
   const [loaded, setLoaded] = useState<{ id: string; tracks: Track[]; error?: string } | null>(null);
   const change = (patch: Partial<SmartPlaylist>) => setList((l) => ({ ...l, ...patch }));
+  // Kept as typed: "0." on the way to "0.5" is not a limit yet.
+  const [limitText, setLimitText] = useState(() => String(list.limit ?? ''));
+  const changeLimit = (raw: string, limitUnit: LimitUnit = 'tracks') => {
+    const limit = parseLimit(raw, limitUnit);
+    setLimitText(limitUnit === 'tracks' ? String(limit ?? '') : raw);
+    change({ limit, limitUnit });
+  };
   // Reloads the preview when the source list changes while the editor is open.
   const chosen = sources.find((s) => s.id === list.sourceId);
   const version = `${chosen?.total}:${chosen?.snapshotId}`;
@@ -107,13 +114,14 @@ export function RuleBuilder({ initial, sources, provider, withPopularity, onSave
           <input
             className="field w-24"
             type="number"
-            min={1}
+            min={(list.limitUnit ?? 'tracks') === 'tracks' ? 1 : 0}
+            step={(list.limitUnit ?? 'tracks') === 'tracks' ? 1 : 'any'}
             aria-label="Límite"
             placeholder="sin límite"
-            value={list.limit ?? ''}
-            onChange={(e) => change({ limit: Number(e.target.value) >= 1 ? Math.floor(Number(e.target.value)) : null })}
+            value={limitText}
+            onChange={(e) => changeLimit(e.target.value, list.limitUnit)}
           />
-          <select className="field" aria-label="Unidad del límite" value={list.limitUnit ?? 'tracks'} onChange={(e) => change({ limitUnit: e.target.value as LimitUnit })}>
+          <select className="field" aria-label="Unidad del límite" value={list.limitUnit ?? 'tracks'} onChange={(e) => changeLimit(limitText, e.target.value as LimitUnit)}>
             {Object.entries(LIMIT_UNITS).map(([unit, label]) => (
               <option key={unit} value={unit}>
                 {label}

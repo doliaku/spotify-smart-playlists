@@ -1,4 +1,4 @@
-import type { Criteria, NumberField, Rule, RuleNode, SortKey, TextField, Track } from './types';
+import type { Criteria, LimitUnit, NumberField, Rule, RuleNode, SortKey, TextField, Track } from './types';
 
 export const isTextField = (field: Rule['field']): field is TextField =>
   field === 'artist' || field === 'title' || field === 'album';
@@ -22,6 +22,12 @@ export function parseNumber(field: NumberField, raw: string | undefined): number
   }
   if (!/^\d+(\.\d+)?$/.test(text)) return null;
   return field === 'duration' ? Math.round(Number(text) * 60) : Number(text);
+}
+
+/** Track limits are whole numbers; time limits may be fractions, like 1.5 hours. */
+export function parseLimit(raw: string, unit: LimitUnit = 'tracks'): number | null {
+  const amount = unit === 'tracks' ? Math.floor(Number(raw)) : Number(raw);
+  return Number.isFinite(amount) && amount > 0 ? amount : null;
 }
 
 export const isRelativeDateOp = (op: Rule['op']) => op === 'inLast' || op === 'notInLast';
