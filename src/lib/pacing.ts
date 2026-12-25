@@ -1,3 +1,4 @@
+import { endpoint } from './errors';
 import { retryAfterSeconds } from './errors';
 
 const SPOTIFY_API = 'https://api.spotify.com/';
@@ -15,7 +16,6 @@ export interface Cooldown {
   /** Rate limits in a row without being told, to wait longer each time. */
   strikes: number;
   path: string;
-  app: string;
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -29,25 +29,43 @@ function currentApp(): string {
   }
 }
 
-let memory: Cooldown | undefined;
+let memory: Record<string, Cooldown> = {};
 
-/** Kept in the browser so that reloading or opening another tab doesn't ask again too soon. */
+function readAll(): Record<string, Cooldown> {
+  try {
+    const saved = JSON.parse(localStorage.getItem(COOLDOWN_KEY) ?? 'null');
+    return saved?.app === currentApp() ? saved.paths ?? {} : {};
+  } catch {
+    return memory;
+  }
+}
+
+/**
+ * Waits by endpoint, since Spotify can limit one and keep answering the rest. Kept in the browser
+ * so that reloading or opening another tab doesn't ask again too soon.
+ */
 export const cooldownStore = {
-  get(): Cooldown | undefined {
+  get: (path: string): Cooldown | undefined => readAll()[endpoint(path)],
+  /** The longest wait still running. */
+  current: (): Cooldown | undefined =>
+    Object.values(readAll()).filter((c) => c.until > Date.now()).sort((a, b) => b.until - a.until)[0],
+  set(path: string, cooldown: Cooldown | undefined) {
+    const paths = { ...readAll() };
+    if (cooldown) paths[endpoint(path)] = cooldown;
+    else delete paths[endpoint(path)];
+    memory = paths;
     try {
-      const saved: Cooldown | null = JSON.parse(localStorage.getItem(COOLDOWN_KEY) ?? 'null');
-      return saved?.app === currentApp() ? saved : undefined;
-    } catch {
-      return memory;
-    }
-  },
-  set(cooldown: Omit<Cooldown, 'app'> | undefined) {
-    memory = cooldown && { ...cooldown, app: currentApp() };
-    try {
-      if (memory) localStorage.setItem(COOLDOWN_KEY, JSON.stringify(memory));
-      else localStorage.removeItem(COOLDOWN_KEY);
+      localStorage.setItem(COOLDOWN_KEY, JSON.stringify({ app: currentApp(), paths }));
     } catch {
       // Only this page remembers it.
+    }
+  },
+  clear() {
+    memory = {};
+    try {
+      localStorage.removeItem(COOLDOWN_KEY);
+    } catch {
+      // Nothing was kept.
     }
   },
 };
@@ -67,32 +85,33 @@ export function pacedFetch(
   let due = 0;
 
   /** Seconds left of a wait too long to sit through, or one Spotify didn't put a length on. */
-  function refused() {
-    const cooldown = cooldowns.get();
+  function refused(path: string) {
+    const cooldown = cooldowns.get(path);
     const left = cooldown ? Math.ceil((cooldown.until - Date.now()) / 1000) : 0;
     return left > 0 && (!cooldown!.told || left > MAX_WAIT_SEC) ? left : 0;
   }
 
-  async function turn() {
+  async function turn(path: string) {
     const now = Date.now();
-    const at = Math.max(now, due - (burst - 1) * gapMs, cooldowns.get()?.until ?? 0);
+    const at = Math.max(now, due - (burst - 1) * gapMs, cooldowns.get(path)?.until ?? 0);
     due = Math.max(due, at) + gapMs;
     if (at > now) await sleep(at - now);
     // Another request may have been told to wait in the meantime.
-    for (let left; !refused() && (left = (cooldowns.get()?.until ?? 0) - Date.now()) > 0;) await sleep(left);
+    for (let left; !refused(path) && (left = (cooldowns.get(path)?.until ?? 0) - Date.now()) > 0;) await sleep(left);
   }
 
   return async (input, init) => {
     if (!String(input).startsWith(SPOTIFY_API)) return fetcher(input, init);
+    const path = new URL(String(input)).pathname.replace('/v1', '');
     for (let attempt = 0; ; attempt++) {
-      if (refused()) return limited(refused());
-      await turn();
-      if (refused()) return limited(refused());
+      if (refused(path)) return limited(refused(path));
+      await turn(path);
+      if (refused(path)) return limited(refused(path));
       const response = await fetcher(input, init);
-      const previous = cooldowns.get();
+      const previous = cooldowns.get(path);
       const cooling = (previous?.until ?? 0) > Date.now();
       if (response.status !== 429) {
-        if (previous && !cooling) cooldowns.set(undefined);
+        if (previous && !cooling) cooldowns.set(path, undefined);
         return response;
       }
       const header = response.headers.get('Retry-After');
@@ -101,7 +120,7 @@ export function pacedFetch(
       const strikes = told ? 0 : (previous?.strikes ?? 0) + (cooling ? 0 : 1);
       const seconds = told ? retryAfterSeconds(header) : Math.min(30 * 2 ** (Math.max(1, strikes) - 1), MAX_BACKOFF_SEC);
       const until = Math.max(previous?.until ?? 0, Date.now() + seconds * 1000);
-      cooldowns.set({ until, told, strikes, path: new URL(String(input)).pathname.replace('/v1', '') });
+      cooldowns.set(path, { until, told, strikes, path });
       if (!told) return limited(seconds);
       if ((init?.method ?? 'GET') !== 'GET' || attempt >= RETRIES || seconds > MAX_WAIT_SEC) return response;
     }

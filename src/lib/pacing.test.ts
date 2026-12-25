@@ -6,10 +6,10 @@ const limited = (seconds: string) => new Response('', { status: 429, headers: { 
 
 /** What the browser would keep between page loads. */
 function kept() {
-  let cooldown: Cooldown | undefined;
+  const paths = new Map<string, Cooldown>();
   return {
-    get: () => cooldown,
-    set: (next?: Omit<Cooldown, 'app'>) => { cooldown = next && { ...next, app: '' }; },
+    get: (path: string) => paths.get(path),
+    set: (path: string, next?: Cooldown) => void (next ? paths.set(path, next) : paths.delete(path)),
   };
 }
 
@@ -74,7 +74,7 @@ describe('paced Spotify requests', () => {
     const reloaded = await pacedFetch(fetcher, 5, 250, store)(url);
     expect([reloaded.status, reloaded.headers.get('Retry-After')]).toEqual([429, '3600']);
     expect(fetcher).toHaveBeenCalledTimes(1);
-    expect(store.get()).toMatchObject({ path: '/me', told: true });
+    expect(store.get('/me')).toMatchObject({ path: '/me', told: true });
   });
 
   it('waits longer each time when the browser cannot read how long', async () => {
@@ -93,6 +93,16 @@ describe('paced Spotify requests', () => {
 
     fetcher.mockImplementation(async () => new Response('{}'));
     expect((await paced(url)).status).toBe(200);
-    expect(store.get()).toBeUndefined();
+    expect(store.get('/me')).toBeUndefined();
+  });
+
+  it('keeps asking the endpoints that were not limited', async () => {
+    const fetcher = vi.fn(async (input: Parameters<typeof fetch>[0]) =>
+      (String(input).includes('/me/playlists') ? limited('3600') : new Response('{}')));
+    const paced = pacedFetch(fetcher, 5, 250, kept());
+    expect((await paced(`${url}/playlists?limit=50`)).status).toBe(429);
+    expect((await paced(`${url}/tracks`)).status).toBe(200);
+    expect((await paced(`${url}/playlists?limit=50&offset=50`)).status).toBe(429);
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 });

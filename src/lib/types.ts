@@ -115,6 +115,8 @@ export interface MusicProvider {
   otherItems?(playlistId: string): number;
   /** Adds the data some rules need and that doesn't come with the tracks. */
   enrich?(tracks: Track[], rules: RuleNode[], sort?: SortKey): Promise<Track[]>;
+  /** Set while Spotify won't list the playlists, so `listPlaylists` may be missing some. */
+  playlistLimit?(): Error | undefined;
   withGenres?(tracks: Track[], onProgress?: (tracks: Track[]) => void): Promise<Track[]>;
   withPlayCounts?(tracks: Track[]): Promise<Track[]>;
   createPlaylist(name: string): Promise<PlaylistInfo>;

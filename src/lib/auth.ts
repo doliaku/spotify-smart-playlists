@@ -1,11 +1,11 @@
 import { expiredSession, rateLimited, rejectedClient, retryAfterSeconds, SpotifyError, spotifyNetworkError } from './errors';
 import { normalizePlayHistory, type PlayHistory } from './plays';
-import { spotifyFetch } from './pacing';
+import { cooldownStore, spotifyFetch } from './pacing';
 import { createSpotifyProvider, type CachedTracks } from './spotify';
 import { load, save } from './storage';
 import { syncAll } from './sync';
 
-import type { ModeData, SmartPlaylist } from './types';
+import type { ModeData, PlaylistInfo, SmartPlaylist } from './types';
 
 const SCOPES = [
   'user-library-read',
@@ -163,6 +163,7 @@ async function ensureSession(expected: string) {
 }
 
 export async function logout() {
+  cooldownStore.clear();
   if (isStaticMode()) {
     localStorage.removeItem(TOKENS_KEY);
     return;
@@ -264,7 +265,8 @@ async function collectBrowserPlays(provider: ReturnType<typeof createSpotifyProv
   try {
     await provider.recordRecentlyPlayed(force);
   } catch (error) {
-    if (!(error instanceof SpotifyError) || error.status !== 403) throw error;
+    // Play counts are extra: Spotify limiting them must not hold up the rest.
+    if (!(error instanceof SpotifyError) || (error.status !== 403 && error.status !== 429)) throw error;
     return error.message;
   }
 }
@@ -303,6 +305,20 @@ function trackStore(account: () => string) {
   };
 }
 
+/** The last playlist list Spotify gave, for when it won't give a new one. */
+function playlistStore(account: () => string) {
+  return {
+    get: () => load<PlaylistInfo[]>(`playlists.${account()}`, () => []),
+    set(playlists: PlaylistInfo[]) {
+      try {
+        if (account()) save(`playlists.${account()}`, playlists);
+      } catch {
+        // No room left: nothing to fall back on.
+      }
+    },
+  };
+}
+
 const readBrowserData = (key: string) => load<BrowserData>(key, () => ({ smartPlaylists: [], log: [] }));
 
 function makeBrowserSpotify(expected: string) {
@@ -323,7 +339,7 @@ function makeBrowserSpotify(expected: string) {
         save(key, { ...readBrowserData(key), playHistory });
       },
     },
-    { stored: trackStore(() => key), listTtlMs: LIST_TTL_MS },
+    { stored: trackStore(() => key), listTtlMs: LIST_TTL_MS, remembered: playlistStore(() => key) },
   );
   const user = () => account ??= provider.getUser().then((found) => {
     if (!found?.id) throw new SpotifyError('api_error', 'Spotify no devolvió una cuenta válida.');
@@ -376,6 +392,7 @@ async function withBrowserState(
 export async function startLogin(clientId: string) {
   if (!isValidClientId(clientId)) throw new SpotifyError('invalid_client', invalidClientIdMessage);
   clientId = clientId.trim();
+  cooldownStore.clear();
   if (!crypto.subtle) {
     throw new SpotifyError('api_error', 'Spotify requiere HTTPS o http://127.0.0.1 para iniciar sesión.');
   }
@@ -453,6 +470,7 @@ export async function completeLogin(search: string) {
   if (!pending?.state || !pending.verifier || !code || params.get('state') !== pending.state) {
     throw new SpotifyError('auth_state_mismatch', 'La sesión de inicio de sesión venció o no coincide. Intentá conectar de nuevo.');
   }
+  cooldownStore.clear();
   const expected = getSession();
   const tokens = await requestTokens(pending.clientId, {
     grant_type: 'authorization_code',

@@ -146,13 +146,13 @@ describe('GitHub Pages mode', () => {
     expect(fetcher.mock.calls.every(([url]) => String(url).startsWith('https://api.spotify.com/'))).toBe(true);
   });
 
-  it('saves and syncs unrelated browser playlists when Spotify denies the recent plays scope', async () => {
+  it.each([403, 429])('saves and syncs unrelated browser playlists when recent plays answer %i', async (status) => {
     signInHere();
-    localStorage.setItem(tokenKey, JSON.stringify({ ...getTokens(), session: 'old-scope-session' }));
+    localStorage.setItem(tokenKey, JSON.stringify({ ...getTokens(), session: `old-scope-session-${status}` }));
     const session = getSession();
     fetcher
       .mockResolvedValueOnce(Response.json({ id: 'old-scope-account' }))
-      .mockResolvedValueOnce(Response.json({ error: { message: 'Insufficient client scope' } }, { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ error: { message: 'Insufficient client scope' } }, { status }))
       .mockResolvedValueOnce(Response.json({ total: 0 }))
       .mockResolvedValueOnce(Response.json({ items: [] }))
       .mockResolvedValueOnce(Response.json({ total: 0, items: [] }))
@@ -164,7 +164,7 @@ describe('GitHub Pages mode', () => {
     const result = await syncSpotifyLists(session, false);
     expect(result).toMatchObject({
       lastError: null,
-      playCountsError: expect.stringContaining('user-read-recently-played'),
+      playCountsError: expect.stringContaining(status === 403 ? 'user-read-recently-played' : 'Spotify'),
       smartPlaylists: [{ targetId: 'target' }],
     });
     expect(result.smartPlaylists[0].error).toBeUndefined();
