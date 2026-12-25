@@ -161,10 +161,13 @@ export function evaluate(
   now = new Date(),
 ): Track[] {
   if (rules.length === 0) return [];
-  const seen = new Set<string>();
-  const matched = tracks.filter((track) => {
-    if (seen.has(track.uri)) return false;
-    seen.add(track.uri);
+  // A track listed twice counts once, in its first position, with its latest date added.
+  const unique = new Map<string, Track>();
+  for (const track of tracks) {
+    const kept = unique.get(track.uri);
+    if (!kept || (addedTime(track) ?? 0) > (addedTime(kept) ?? 0)) unique.set(track.uri, track);
+  }
+  const matched = [...unique.values()].filter((track) => {
     const test = (rule: RuleNode) => matchesRule(track, rule, now);
     return match === 'all' ? rules.every(test) : rules.some(test);
   });
