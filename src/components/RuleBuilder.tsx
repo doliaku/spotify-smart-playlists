@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { FIELD_LABELS, opsFor, SORT_LABELS } from '../lib/labels';
+import { SpotifyError } from '../lib/errors';
 import { evaluate, isRuleComplete, isTextField } from '../lib/rules';
 import type { MusicProvider, PlaylistInfo, Rule, SmartPlaylist, SortKey, Track } from '../lib/types';
 import { TrackTable } from './TrackTable';
@@ -8,6 +9,8 @@ interface Props {
   initial?: SmartPlaylist;
   sources: PlaylistInfo[];
   provider: MusicProvider;
+  paused: boolean;
+  onLoadError(error: unknown): void;
   withPopularity: boolean;
   onSave(list: SmartPlaylist): void;
   onCancel(): void;
@@ -18,7 +21,7 @@ const newRule = (): Rule => ({ id: crypto.randomUUID(), field: 'artist', op: 'co
 const placeholder = (field: Rule['field']) =>
   field === 'year' ? '1985' : field === 'duration' ? '3:30' : field === 'popularity' ? '0-100' : 'Soda Stereo';
 
-export function RuleBuilder({ initial, sources, provider, withPopularity, onSave, onCancel }: Props) {
+export function RuleBuilder({ initial, sources, provider, paused, onLoadError, withPopularity, onSave, onCancel }: Props) {
   const [list, setList] = useState<SmartPlaylist>(
     () =>
       initial ?? {
@@ -37,14 +40,19 @@ export function RuleBuilder({ initial, sources, provider, withPopularity, onSave
     change({ rules: list.rules.map((r) => (r.id === id ? { ...r, ...patch } : r)) });
 
   useEffect(() => {
+    if (paused) return;
     let cancelled = false;
     const id = list.sourceId;
     provider.getTracks(id).then(
       (tracks) => !cancelled && setLoaded({ id, tracks }),
-      (e: Error) => !cancelled && setLoaded({ id, tracks: [], error: e.message }),
+      (e: Error) => {
+        if (cancelled) return;
+        if (e instanceof SpotifyError && (e.code === 'auth_expired' || e.code === 'rate_limited')) onLoadError(e);
+        else setLoaded({ id, tracks: [], error: e.message });
+      },
     );
     return () => void (cancelled = true);
-  }, [list.sourceId, provider]);
+  }, [list.sourceId, provider, paused, onLoadError]);
 
   const source = loaded?.id === list.sourceId ? loaded : null;
   const complete = list.rules.length > 0 && list.rules.every(isRuleComplete);

@@ -1,17 +1,11 @@
+import { clearTokens } from './auth';
+import { expiredSession, rateLimited, retryAfterSeconds, SpotifyError, spotifyNetworkError } from './errors';
 import { LIKED_ID, type MusicProvider, type PlaylistInfo, type Track } from './types';
 
 const API = 'https://api.spotify.com/v1';
 const DESCRIPTION = 'Playlist inteligente. Se actualiza sola: los cambios hechos a mano se sobrescriben.';
 
-export class SpotifyError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-    readonly retryAfter = 0,
-  ) {
-    super(message);
-  }
-}
+export { SpotifyError } from './errors';
 
 export function toTrack(raw: any): Track | null {
   // Episodes, unavailable entries and local files can't be written to a playlist.
@@ -42,20 +36,46 @@ export function createSpotifyProvider(
   const snapshots = new Map<string, string>();
   let blockedUntil = 0;
 
-  async function call(path: string, init: { method?: string; body?: unknown } = {}, retry = true): Promise<any> {
+  function checkCooldown() {
     if (Date.now() < blockedUntil) {
-      const seconds = Math.ceil((blockedUntil - Date.now()) / 1000);
-      throw new SpotifyError(`Spotify pidió esperar ${seconds} s antes de reintentar.`, 429, seconds);
+      throw rateLimited(Math.ceil((blockedUntil - Date.now()) / 1000), true);
     }
-    const response = await fetcher(path.startsWith('http') ? path : `${API}${path}`, {
-      method: init.method ?? 'GET',
-      headers: {
-        Authorization: `Bearer ${await getToken(!retry)}`,
-        ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-      },
-      body: init.body ? JSON.stringify(init.body) : undefined,
-    });
-    if (response.status === 401 && retry) return call(path, init, false);
+  }
+
+  async function call(path: string, init: { method?: string; body?: unknown } = {}): Promise<any> {
+    checkCooldown();
+    const send = async (token: string) => {
+      checkCooldown();
+      try {
+        return await fetcher(path.startsWith('http') ? path : `${API}${path}`, {
+          method: init.method ?? 'GET',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+          },
+          body: init.body ? JSON.stringify(init.body) : undefined,
+        });
+      } catch {
+        throw spotifyNetworkError();
+      }
+    };
+    let response = await send(await getToken(false));
+    if (response.status === 401) {
+      const token = await getToken(true).catch(() => {
+        clearTokens();
+        throw expiredSession(401);
+      });
+      response = await send(token);
+      if (response.status === 401) {
+        clearTokens();
+        throw expiredSession(401);
+      }
+    }
+    if (response.status === 429) {
+      const seconds = retryAfterSeconds(response.headers.get('Retry-After'));
+      blockedUntil = Math.max(blockedUntil, Date.now() + seconds * 1000);
+      throw rateLimited(Math.ceil((blockedUntil - Date.now()) / 1000));
+    }
     const text = await response.text();
     let data: any = null;
     try {
@@ -65,16 +85,11 @@ export function createSpotifyProvider(
     }
     if (!response.ok) {
       const detail = data?.error?.message ?? text;
-      if (response.status === 429) {
-        const seconds = Number(response.headers.get('Retry-After')) || 60;
-        blockedUntil = Date.now() + seconds * 1000;
-        throw new SpotifyError(`Spotify limitó las peticiones. Reintento en ${seconds} s.`, 429, seconds);
-      }
       const hint =
         response.status === 403
           ? ' Verifica que tu cuenta esté en “User Management” de la app y que el dueño de la app tenga Premium.'
           : '';
-      throw new SpotifyError(`Spotify respondió ${response.status}: ${detail}.${hint}`, response.status);
+      throw new SpotifyError('api_error', `Spotify respondió ${response.status}: ${detail}.${hint}`, undefined, response.status);
     }
     return data;
   }
@@ -82,8 +97,17 @@ export function createSpotifyProvider(
   async function allPages(path: string, first?: any): Promise<any[]> {
     let page = first ?? (await call(path));
     const items = [...page.items];
+    let current = new URL(`${API}${path}`);
+    const seen = new Set([current.href]);
     while (page.next) {
-      page = await call(page.next);
+      const next = URL.parse(page.next, current);
+      if (next) next.hash = '';
+      if (!next || next.origin !== current.origin || !next.pathname.startsWith('/v1/') || seen.has(next.href)) {
+        throw new SpotifyError('api_error', 'Spotify devolvió una página de la biblioteca inválida. Volvé a sincronizar.');
+      }
+      seen.add(next.href);
+      page = await call(next.href);
+      current = next;
       items.push(...page.items);
     }
     return items;
@@ -118,7 +142,7 @@ export function createSpotifyProvider(
         path = '/me/tracks?limit=50';
         first = await call(path);
         // New likes show up on the first page and removals change the total.
-        version = `${first.total}:${first.items.map((i: any) => i.track?.uri).join()}`;
+        version = `${first.total}:${first.items.map((i: any) => i?.track?.uri).join()}`;
       } else {
         path = `/playlists/${id}/items?limit=50`;
         version = snapshots.get(id);
